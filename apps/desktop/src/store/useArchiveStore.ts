@@ -5,14 +5,12 @@ import {
   extractArchive,
   listEntries,
   onExtractProgress,
+  openFolder,
   toArchiveErrorDto,
 } from "../lib/commands";
 import type { ArchiveErrorDto, Entry } from "../lib/types";
-import {
-  persistViewMode,
-  readViewMode,
-  type ViewMode,
-} from "../lib/viewMode";
+import { readViewMode, type ViewMode } from "../lib/viewMode";
+import { useSettingsStore } from "./useSettingsStore";
 /**
  * 归档生命周期状态。
  *
@@ -58,7 +56,7 @@ export interface ArchiveState {
   progress: ArchiveProgress | null;
   /** 当前解压任务；没有任务时为 null。 */
   task: ExtractTask | null;
-  /** 目录层级视图模式；持久化到 `localStorage['zx.viewMode']`。 */
+  /** 目录层级视图模式；作为默认视图持久化到 `zx.settings`。 */
   viewMode: ViewMode;
   /** 当前目录；`''` 表示根，两种视图共享。 */
   currentDir: string;
@@ -115,6 +113,7 @@ async function runExtract(
   }
 
   const run = ++extractRun;
+  const settings = useSettingsStore.getState();
   let unlisten: (() => void) | null = null;
 
   set({
@@ -138,7 +137,7 @@ async function runExtract(
 
     const report = await extractArchive(archivePath, {
       dest,
-      conflict: "overwrite",
+      conflict: settings.conflict,
       ...(entries === null ? {} : { entries }),
     });
     if (run !== extractRun) {
@@ -156,6 +155,11 @@ async function runExtract(
           : null,
       };
     });
+
+    if (settings.openFolderAfterExtract) {
+      // 解压已经成功；打开文件夹失败不应把成功状态改成错误。
+      void openFolder(dest).catch(() => undefined);
+    }
   } catch (error) {
     if (run !== extractRun) {
       return;
@@ -269,7 +273,7 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
 
   dismissTask: () => set({ task: null, progress: null }),
   setViewMode: (mode) => {
-    persistViewMode(mode);
+    useSettingsStore.getState().setViewMode(mode);
     set({ viewMode: mode });
   },
   setCurrentDir: (dir) => set({ currentDir: dir }),

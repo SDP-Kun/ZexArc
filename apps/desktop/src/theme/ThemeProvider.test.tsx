@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createDefaultSettings, readSettings } from "../lib/settings";
+import { useSettingsStore } from "../store/useSettingsStore";
 import { ThemeProvider, useTheme } from "./ThemeProvider";
 
 type ChangeListener = (event: MediaQueryListEvent) => void;
@@ -57,6 +59,7 @@ function Probe() {
 beforeEach(() => {
   localStorage.clear();
   document.documentElement.removeAttribute("data-theme");
+  useSettingsStore.setState({ ...createDefaultSettings(), theme: "system" });
 });
 
 afterEach(() => {
@@ -108,12 +111,19 @@ describe("ThemeProvider", () => {
     expect(screen.getByRole("button")).toHaveTextContent("dark");
     expect(screen.getByTestId("mode")).toHaveTextContent("dark");
     expect(document.documentElement.dataset.theme).toBe("dark");
-    expect(localStorage.getItem("zx.theme")).toBe("dark");
+    expect(
+      JSON.parse(localStorage.getItem("zx.settings") ?? "{}"),
+    ).toMatchObject({ theme: "dark" });
+    expect(localStorage.getItem("zx.theme")).toBeNull();
     expect(media.listenerCount()).toBe(0);
   });
 
   it("restores a persisted mode instead of following the system", () => {
-    localStorage.setItem("zx.theme", "light");
+    localStorage.setItem(
+      "zx.settings",
+      JSON.stringify({ ...createDefaultSettings(), theme: "light" }),
+    );
+    useSettingsStore.setState(readSettings());
     mockSystemTheme("dark");
 
     render(

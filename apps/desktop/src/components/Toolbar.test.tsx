@@ -38,3 +38,19 @@ describe("Toolbar view switch", () => {
     expect(onViewModeChange).toHaveBeenCalledWith("browser");
   });
 });
+
+describe("Toolbar settings", () => {
+  it("opens the settings view from the gear button", () => {
+    const onOpenSettings = vi.fn();
+
+    render(
+      <ThemeProvider>
+        <Toolbar onOpenSettings={onOpenSettings} />
+      </ThemeProvider>,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+});

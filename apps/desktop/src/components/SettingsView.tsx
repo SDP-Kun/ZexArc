@@ -1,0 +1,198 @@
+import packageJson from "../../package.json";
+import { useT } from "../i18n";
+import type { ConflictSetting, LanguageSetting, ThemeSetting } from "../lib/settings";
+import type { ViewMode } from "../lib/viewMode";
+import { useSettingsStore } from "../store/useSettingsStore";
+
+/** 项目主页；仓库发布后在这里统一维护。 */
+const PROJECT_URL = "https://github.com/sutonzex/zex-arc";
+const LICENSE = "MIT OR Apache-2.0";
+
+function BackIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M9.75 3.25 5 8l4.75 4.75" />
+    </svg>
+  );
+}
+
+interface Choice<T extends string> {
+  value: T;
+  label: string;
+}
+
+function ChoiceGroup<T extends string>({
+  legend,
+  value,
+  options,
+  onChange,
+}: {
+  legend: string;
+  value: T;
+  options: readonly Choice<T>[];
+  onChange: (value: T) => void;
+}) {
+  return (
+    <div className="zx-settings__choice">
+      <span className="zx-settings__legend">{legend}</span>
+      <div className="zx-choice-group" role="radiogroup" aria-label={legend}>
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            className="zx-choice"
+            role="radio"
+            aria-checked={value === option.value}
+            onClick={() => onChange(option.value)}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 整页设置视图。
+ *
+ * 所有改动立即写入 `useSettingsStore` 并持久化；主题由 `ThemeProvider`
+ * 应用到根元素，语言经 i18n 立即切换。返回按钮由上层决定回到哪个视图。
+ */
+export function SettingsView({ onBack }: { onBack: () => void }) {
+  const t = useT();
+  const settings = useSettingsStore();
+
+  const themeOptions: readonly Choice<ThemeSetting>[] = [
+    { value: "system", label: t("settings.themeSystem") },
+    { value: "light", label: t("settings.themeLight") },
+    { value: "dark", label: t("settings.themeDark") },
+  ];
+  const languageOptions: readonly Choice<LanguageSetting>[] = [
+    { value: "zh-CN", label: t("settings.languageZh") },
+    { value: "en", label: t("settings.languageEn") },
+  ];
+  const viewOptions: readonly Choice<ViewMode>[] = [
+    { value: "tree", label: t("view.tree") },
+    { value: "browser", label: t("view.browser") },
+  ];
+  const conflictOptions: readonly Choice<ConflictSetting>[] = [
+    { value: "overwrite", label: t("settings.conflictOverwrite") },
+    { value: "skip", label: t("settings.conflictSkip") },
+  ];
+
+  return (
+    <section className="zx-settings" aria-labelledby="zx-settings-title">
+      <header className="zx-settings__header">
+        <button type="button" className="zx-button" onClick={onBack}>
+          <BackIcon />
+          {t("settings.back")}
+        </button>
+        <h1 className="zx-settings__title" id="zx-settings-title">
+          {t("settings.title")}
+        </h1>
+      </header>
+
+      <div className="zx-settings__body">
+        <section className="zx-settings__section">
+          <h2 className="zx-settings__section-title">{t("settings.appearance")}</h2>
+          <ChoiceGroup
+            legend={t("settings.theme")}
+            value={settings.theme}
+            options={themeOptions}
+            onChange={settings.setTheme}
+          />
+          <ChoiceGroup
+            legend={t("settings.language")}
+            value={settings.language}
+            options={languageOptions}
+            onChange={settings.setLanguage}
+          />
+        </section>
+
+        <section className="zx-settings__section">
+          <h2 className="zx-settings__section-title">{t("settings.browsing")}</h2>
+          <ChoiceGroup
+            legend={t("settings.defaultView")}
+            value={settings.defaultViewMode}
+            options={viewOptions}
+            onChange={settings.setViewMode}
+          />
+        </section>
+
+        <section className="zx-settings__section">
+          <h2 className="zx-settings__section-title">
+            {t("settings.extraction")}
+          </h2>
+          <ChoiceGroup
+            legend={t("settings.conflict")}
+            value={settings.conflict}
+            options={conflictOptions}
+            onChange={settings.setConflict}
+          />
+          <div className="zx-settings__row">
+            <div className="zx-settings__row-text">
+              <span className="zx-settings__label">
+                {t("settings.openFolderAfterExtract")}
+              </span>
+              <span className="zx-settings__hint">
+                {t("settings.openFolderAfterExtractHint")}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="zx-switch"
+              role="switch"
+              aria-checked={settings.openFolderAfterExtract}
+              aria-label={t("settings.openFolderAfterExtract")}
+              onClick={() =>
+                settings.setOpenFolderAfterExtract(
+                  !settings.openFolderAfterExtract,
+                )
+              }
+            >
+              <span className="zx-switch__thumb" />
+            </button>
+          </div>
+        </section>
+
+        <section className="zx-settings__section">
+          <h2 className="zx-settings__section-title">{t("settings.about")}</h2>
+          <dl className="zx-about">
+            <div className="zx-about__row">
+              <dt>{t("settings.version")}</dt>
+              <dd>{packageJson.version}</dd>
+            </div>
+            <div className="zx-about__row">
+              <dt>{t("settings.license")}</dt>
+              <dd>{LICENSE}</dd>
+            </div>
+            <div className="zx-about__row">
+              <dt>{t("settings.project")}</dt>
+              <dd>
+                <a
+                  className="zx-link"
+                  href={PROJECT_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {t("settings.projectLink")}
+                </a>
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </section>
+  );
+}

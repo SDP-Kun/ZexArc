@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 import i18n, { useT } from "../i18n";
 import type { ViewMode } from "../lib/viewMode";
+import { useSettingsStore } from "../store/useSettingsStore";
 import { useTheme, type ThemeMode } from "../theme/ThemeProvider";
 
 interface ToolbarProps {
@@ -14,6 +15,8 @@ interface ToolbarProps {
   onOpen?: () => void;
   onExtract?: () => void;
   onViewModeChange?: (mode: ViewMode) => void;
+  /** 打开整页设置视图。 */
+  onOpenSettings?: () => void;
 }
 
 function ArchiveMark() {
@@ -150,6 +153,25 @@ function TreeIcon() {
   );
 }
 
+function GearIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="15"
+      height="15"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M8 1.75v1.4M8 12.85v1.4M1.75 8h1.4M12.85 8h1.4M3.58 3.58l.99.99M11.43 11.43l.99.99M12.42 3.58l-.99.99M4.57 11.43l-.99.99" />
+    </svg>
+  );
+}
+
 function ListIcon() {
   return (
     <svg
@@ -177,9 +199,11 @@ export function Toolbar({
   onOpen,
   onExtract,
   onViewModeChange,
+  onOpenSettings,
 }: ToolbarProps) {
   const t = useT();
   const { mode, setMode } = useTheme();
+  const setLanguage = useSettingsStore((state) => state.setLanguage);
   const isChinese = i18n.language.startsWith("zh");
 
   const themeOptions: {
@@ -284,7 +308,7 @@ export function Toolbar({
             className="zx-segment__btn"
             lang="zh-CN"
             aria-pressed={isChinese}
-            onClick={() => void i18n.changeLanguage("zh-CN")}
+            onClick={() => setLanguage("zh-CN")}
           >
             {t("settings.languageZh")}
           </button>
@@ -293,11 +317,21 @@ export function Toolbar({
             className="zx-segment__btn"
             lang="en"
             aria-pressed={!isChinese}
-            onClick={() => void i18n.changeLanguage("en")}
+            onClick={() => setLanguage("en")}
           >
             {t("settings.languageEn")}
           </button>
         </div>
+
+        <button
+          type="button"
+          className="zx-icon-button"
+          aria-label={t("settings.open")}
+          title={t("settings.open")}
+          onClick={onOpenSettings}
+        >
+          <GearIcon />
+        </button>
       </div>
     </header>
   );

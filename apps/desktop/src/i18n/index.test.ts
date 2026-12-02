@@ -1,6 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 
+import { useSettingsStore } from "../store/useSettingsStore";
 import i18n, { resolveInitialLanguage, useT } from "./index";
 
 beforeEach(async () => {
@@ -42,16 +43,26 @@ it("falls back to english and then the key itself", async () => {
   expect(result.current("common.missingKey")).toBe("common.missingKey");
 });
 
-it("persists language changes", async () => {
-  await i18n.changeLanguage("zh-CN");
-  expect(localStorage.getItem("zx.lang")).toBe("zh-CN");
+it("persists language changes through the settings store", async () => {
+  useSettingsStore.getState().setLanguage("zh-CN");
+
+  await vi.waitFor(() => expect(i18n.language).toBe("zh-CN"));
+
+  const stored = JSON.parse(
+    localStorage.getItem("zx.settings") ?? "{}",
+  ) as { language?: string };
+  expect(stored.language).toBe("zh-CN");
+  expect(localStorage.getItem("zx.lang")).toBeNull();
 });
 
 it("resolves stored and navigator languages", () => {
-  localStorage.setItem("zx.lang", "zh-CN");
+  localStorage.setItem(
+    "zx.settings",
+    JSON.stringify({ schemaVersion: 1, language: "zh-CN" }),
+  );
   expect(resolveInitialLanguage()).toBe("zh-CN");
 
-  localStorage.removeItem("zx.lang");
+  localStorage.removeItem("zx.settings");
   expect(resolveInitialLanguage()).toBe("en");
 });
 

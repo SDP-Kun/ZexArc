@@ -2,6 +2,7 @@ import i18n from "i18next";
 import { useCallback } from "react";
 import { initReactI18next, useTranslation } from "react-i18next";
 
+import { readSettings } from "../lib/settings";
 import en from "./locales/en.json";
 import zhCN from "./locales/zh-CN.json";
 
@@ -21,48 +22,17 @@ export const NAMESPACES = [
 ] as const;
 
 const FALLBACK_LANGUAGE: SupportedLanguage = "en";
-const LANGUAGE_STORAGE_KEY = "zx.lang";
 
-function isSupportedLanguage(value: unknown): value is SupportedLanguage {
-  return (
-    typeof value === "string" &&
-    (SUPPORTED_LANGUAGES as readonly string[]).includes(value)
-  );
-}
-
-function readStoredLanguage(): SupportedLanguage | null {
-  try {
-    const stored = window.localStorage.getItem(LANGUAGE_STORAGE_KEY);
-    return isSupportedLanguage(stored) ? stored : null;
-  } catch {
-    // localStorage 可能被隐私模式禁用；此时退回系统语言。
-    return null;
-  }
-}
-
+/**
+ * 初始语言来自统一设置；旧版 `zx.lang` 会在 [`readSettings`] 首次读取时
+ * 迁移并删除。语言改动由 `useSettingsStore.setLanguage` 负责持久化。
+ */
 export function resolveInitialLanguage(): SupportedLanguage {
   if (typeof window === "undefined") {
     return FALLBACK_LANGUAGE;
   }
 
-  const stored = readStoredLanguage();
-  if (stored !== null) {
-    return stored;
-  }
-
-  return navigator.language.startsWith("zh") ? "zh-CN" : FALLBACK_LANGUAGE;
-}
-
-function persistLanguage(language: string): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-
-  try {
-    window.localStorage.setItem(LANGUAGE_STORAGE_KEY, language);
-  } catch {
-    // 写不进去也不影响本次会话的语言。
-  }
+  return readSettings().language;
 }
 
 i18n.use(initReactI18next).init({
@@ -82,8 +52,6 @@ i18n.use(initReactI18next).init({
     escapeValue: false,
   },
 });
-
-i18n.on("languageChanged", persistLanguage);
 
 export type Translate = (key: string, vars?: Record<string, unknown>) => string;
 

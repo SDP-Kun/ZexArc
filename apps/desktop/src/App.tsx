@@ -4,6 +4,7 @@ import { ArchiveView } from "./components/ArchiveView";
 import { EmptyState } from "./components/EmptyState";
 import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
+import { SettingsView } from "./components/SettingsView";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
 import { useT } from "./i18n";
@@ -56,6 +57,8 @@ export default function App() {
     entry: Entry;
     error: ArchiveErrorDto | null;
   } | null>(null);
+  /** 当前整页视图；设置页替换工具栏与文件区。 */
+  const [view, setView] = useState<"archive" | "settings">("archive");
 
   const hasArchive = status === "ready" || status === "extracting";
   const busy = status === "loading" || status === "extracting";
@@ -200,33 +203,40 @@ export default function App() {
 
   return (
     <div className="app-shell zx-app">
-      <Toolbar
-        canOpen={!busy}
-        canExtract={hasArchive && entries.length > 0 && !busy}
-        viewMode={viewMode}
-        onOpen={() => void handleOpen()}
-        onExtract={() => void handleExtract()}
-        onViewModeChange={setViewMode}
-      />
-      <main className="zx-main">
-        {hasArchive ? (
-          <ArchiveView
-            entries={entries}
-            archiveName={archiveName}
+      {view === "settings" ? (
+        <SettingsView onBack={() => setView("archive")} />
+      ) : (
+        <>
+          <Toolbar
+            canOpen={!busy}
+            canExtract={hasArchive && entries.length > 0 && !busy}
             viewMode={viewMode}
-            currentDir={currentDir}
-            onNavigate={setCurrentDir}
-            onOpenEntry={handleOpenEntry}
-            onExtractEntry={(entry) => void handleExtractEntry(entry)}
+            onOpen={() => void handleOpen()}
+            onExtract={() => void handleExtract()}
+            onViewModeChange={setViewMode}
+            onOpenSettings={() => setView("settings")}
           />
-        ) : (
-          <EmptyState
-            busy={status === "loading"}
-            error={error === null ? null : t(`errors.${error.kind}`)}
-          />
-        )}
-      </main>
-      <StatusBar entries={entries} />
+          <main className="zx-main">
+            {hasArchive ? (
+              <ArchiveView
+                entries={entries}
+                archiveName={archiveName}
+                viewMode={viewMode}
+                currentDir={currentDir}
+                onNavigate={setCurrentDir}
+                onOpenEntry={handleOpenEntry}
+                onExtractEntry={(entry) => void handleExtractEntry(entry)}
+              />
+            ) : (
+              <EmptyState
+                busy={status === "loading"}
+                error={error === null ? null : t(`errors.${error.kind}`)}
+              />
+            )}
+          </main>
+          <StatusBar entries={entries} />
+        </>
+      )}
       <ProgressDialog />
       {pendingExecutable !== null && (
         <OpenExecutableDialog

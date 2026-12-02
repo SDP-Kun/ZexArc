@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createDefaultSettings } from "../lib/settings";
 import type { Entry } from "../lib/types";
+import { useSettingsStore } from "./useSettingsStore";
 
 const { invokeMock, listenMock } = vi.hoisted(() => ({
   invokeMock: vi.fn(),
@@ -60,6 +62,10 @@ beforeEach(() => {
   listenMock.mockReset();
   listenMock.mockResolvedValue(vi.fn());
   localStorage.clear();
+  useSettingsStore.setState({
+    ...createDefaultSettings(),
+    openFolderAfterExtract: false,
+  });
   resetStore();
 });
 
@@ -112,11 +118,15 @@ describe("openArchive", () => {
 });
 
 describe("view mode", () => {
-  it("persists changes to localStorage", () => {
+  it("persists changes to the settings object", () => {
     useArchiveStore.getState().setViewMode("browser");
 
     expect(useArchiveStore.getState().viewMode).toBe("browser");
-    expect(localStorage.getItem("zx.viewMode")).toBe("browser");
+    expect(useSettingsStore.getState().defaultViewMode).toBe("browser");
+    expect(
+      JSON.parse(localStorage.getItem("zx.settings") ?? "{}"),
+    ).toMatchObject({ defaultViewMode: "browser" });
+    expect(localStorage.getItem("zx.viewMode")).toBeNull();
   });
 });
 
@@ -184,6 +194,50 @@ describe("extractTo", () => {
     expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
       path: LISTING.path,
       request: { dest: "D:\\output", conflict: "overwrite" },
+    });
+  });
+
+  it("sends the configured conflict policy", async () => {
+    useSettingsStore.getState().setConflict("skip");
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 0, skipped: 1, bytes: 0, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+
+    expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+      path: LISTING.path,
+      request: { dest: "D:\\output", conflict: "skip" },
+    });
+  });
+
+  it("opens the destination folder after success when enabled", async () => {
+    useSettingsStore.getState().setOpenFolderAfterExtract(true);
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      if (command === "open_folder") {
+        return Promise.resolve();
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+
+    expect(invokeMock).toHaveBeenCalledWith("open_folder", {
+      path: "D:\\output",
     });
   });
 });
