@@ -10,14 +10,40 @@ export const EXTRACT_PROGRESS_EVENT = "extract://progress";
 /** 拖放事件名，由 Tauri 在文件落进窗口时发出。 */
 export const DRAG_DROP_EVENT = "tauri://drag-drop";
 
-/** P0 支持直接打开的归档扩展名。 */
-const SUPPORTED_EXTENSIONS = [".zip", ".tar"] as const;
+/**
+ * 可直接打开的归档扩展名（含前导点）。
+ *
+ * 同时用于拖放检查与文件选择器过滤器；匹配按完整文件名后缀进行，
+ * 因此 `.tar.gz` 这类多段扩展名无需特殊处理。
+ */
+export const SUPPORTED_ARCHIVE_EXTENSIONS = [
+  ".zip",
+  ".tar",
+  ".tgz",
+  ".tar.gz",
+  ".gz",
+  ".bz2",
+  ".tar.bz2",
+  ".tbz2",
+  ".xz",
+  ".tar.xz",
+  ".txz",
+  ".zst",
+  ".tar.zst",
+  ".7z",
+  ".rar",
+] as const;
+
+/** 文件选择器过滤器使用的扩展名（不带前导点）。 */
+const DIALOG_ARCHIVE_EXTENSIONS = SUPPORTED_ARCHIVE_EXTENSIONS.map((extension) =>
+  extension.slice(1),
+);
 
 /** `list_entries` 的返回值。 */
 export interface ArchiveListing {
   /** 归档文件路径（后端原样回显）。 */
   path: string;
-  /** `"zip"` 或 `"tar"`。 */
+  /** `"zip"`、`"tar"`、`"7z"`、`"rar"`、`"gzip"`、`"bzip2"`、`"xz"` 或 `"zstd"`。 */
   format: string;
   /** 文件名编码标识，如 `"utf-8"`、`"gbk"`。 */
   encoding: string;
@@ -213,10 +239,12 @@ export async function openUrl(url: string): Promise<void> {
   }
 }
 
-/** 路径是否属于 P0 可直接打开的归档（大小写不敏感）。 */
+/** 路径是否属于可直接打开的归档（大小写不敏感，按完整文件名后缀匹配）。 */
 export function isSupportedArchivePath(path: string): boolean {
   const lower = path.toLowerCase();
-  return SUPPORTED_EXTENSIONS.some((extension) => lower.endsWith(extension));
+  return SUPPORTED_ARCHIVE_EXTENSIONS.some((extension) =>
+    lower.endsWith(extension),
+  );
 }
 
 /** 取拖放文件列表中第一个支持的归档路径。 */
@@ -244,7 +272,7 @@ export async function pickArchive(
     title,
     multiple: false,
     directory: false,
-    filters: [{ name: filterName, extensions: ["zip", "tar"] }],
+    filters: [{ name: filterName, extensions: DIALOG_ARCHIVE_EXTENSIONS }],
   });
   return typeof selected === "string" ? selected : null;
 }

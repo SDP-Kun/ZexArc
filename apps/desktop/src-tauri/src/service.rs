@@ -1,7 +1,7 @@
 //! 业务层：打开归档、列出条目。
 //!
 //! 本模块不依赖 Tauri，命令层只做 DTO 转换与线程调度。格式探测先读取文件
-//! 头部 512 字节交给 [`zex_core::detect::detect`]；魔数无法识别时退回扩展名
+//! 头部交给 [`zex_core::detect::detect`]；魔数无法识别时退回扩展名
 //! （`.zip` / `.tar`），仍无法识别才返回 [`ErrorKind::Unsupported`]。
 
 use std::fs::File;
@@ -20,8 +20,12 @@ use zex_formats::sevenz_fmt::SevenZReader;
 use zex_formats::tar_fmt::TarReader;
 use zex_formats::zip_fmt::ZipReader;
 
-/// 格式探测读取的文件头长度；tar 的 `ustar` 签名位于偏移 257。
-const HEAD_LEN: usize = 512;
+/// 格式探测读取的文件头长度。
+///
+/// tar 的 `ustar` 签名位于偏移 257；ISO 9660 的主卷描述符 `CD001` 位于
+/// `0x8001`，必须读到 `0x8006` 才能识别。ISO 目前没有读取器，探测出来只是
+/// 为了让分派返回明确的 `Unsupported`，而不是「无法识别」。
+const HEAD_LEN: usize = 0x8006;
 
 /// 归档列表结果。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -415,6 +419,10 @@ mod tests {
         );
     }
 
+    // RAR4 与 RAR5 由 `unrar-rs` 引擎同时支持，但仓库夹具由 WinRAR 7.30
+    // 生成、只有 RAR5（该版本不接受 `-ma4`）；RAR4 的魔数分派由
+    // `Rar4 | Rar5` 共用分支保证，旧式文件名解码另有引擎级单元测试，
+    // 这里只保留 RAR5 端到端覆盖。
     #[test]
     fn lists_rar_archive() {
         let archive = rar_fixture("sample.rar");
@@ -439,6 +447,26 @@ mod tests {
                 .read_entry_bytes(&ArcPath::parse("hello.txt").unwrap())
                 .unwrap(),
             b"hello rar"
+        );
+    }
+
+    #[test]
+    fn detects_iso_and_reports_unsupported() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("image.iso");
+        // ISO 9660 的主卷描述符签名位于偏移 0x8001；文件长度覆盖签名末端。
+        let mut bytes = vec![0u8; 0x8006];
+        bytes[0x8001..0x8006].copy_from_slice(b"CD001");
+        std::fs::write(&archive, bytes).unwrap();
+
+        assert_eq!(detect_format(&archive).unwrap(), Format::Iso);
+
+        let error = list(&archive).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert!(
+            error.detail.contains("Iso"),
+            "unexpected detail: {}",
+            error.detail
         );
     }
 

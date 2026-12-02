@@ -31,7 +31,7 @@ P1 已完成格式扩展：新增压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz`
 | 压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz` / `.tar.zst`） | ✅ | — | P1 | 自动识别内层 TAR，列出条目并解压 |
 | 单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`） | ✅ | — | P1 | 显示一个条目，解压为去掉压缩扩展名的原文件名 |
 | 7z（`.7z`） | ✅ | — | P1 | 非加密归档可列出并解压；加密归档列表可见、读取暂不支持 |
-| RAR / RAR5（`.rar`） | 只读 | 永不支持 | P1 | 非加密归档可列出并解压；见下方「为什么 RAR 只能读」 |
+| RAR（RAR4 / RAR5，`.rar`） | 只读 | 永不支持 | P1 | 非加密归档可列出并解压；见下方「为什么 RAR 只能读」 |
 | ISO、CAB、LZH、cpio、ar | 规划 | 部分规划 | P1.x– | 冷门只读格式按需启用 |
 
 P0 只做读取与解压，创建压缩包从 P1 开始。
@@ -43,6 +43,8 @@ P0 只做读取与解压，创建压缩包从 P1 开始。
 - 因此 ZexArch **只读取 RAR，永远不会创建 RAR 文件**；「压缩为 RAR」不会出现在界面里。
 
 RAR 只读支持使用 [`unrar-rs`](https://crates.io/crates/unrar-rs)，采用 **Apache-2.0 + UnRAR 限制条款**。该限制要求不得用于开发 RAR 兼容压缩器；本项目只把它用于读取 / 解压，不包含任何 RAR 压缩代码。完整许可文本与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+
+RAR4 与 RAR5 都由 `unrar-rs` 引擎支持。仓库中的端到端夹具由 WinRAR 7.30 生成（该版本不接受 `-ma4`），只包含 RAR5；RAR4 目前只有引擎级测试间接覆盖。
 
 ## 构建
 
@@ -105,7 +107,7 @@ CI 定义在 `.github/workflows/ci.yml`：
 ## 仓库结构
 
 - `crates/zex-core` — 平台无关的核心：领域类型、路径安全、编码探测、解压管线、取消与进度
-- `crates/zex-formats` — 格式适配器（ZIP、TAR、压缩流、7z、只读 RAR）
+- `crates/zex-formats` — 格式适配器（ZIP、TAR、tar.* 压缩链、gz/bz2/xz/zst、7z、只读 RAR）
 - `apps/desktop` — React + TypeScript 前端
 - `apps/desktop/src-tauri` — Tauri 壳，只做命令转发与事件推送
 - `tools/icon-gen` — SVG 到 PNG / ICO 的图标生成器
