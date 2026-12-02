@@ -107,6 +107,10 @@ export default function App() {
   };
 
   const handleExtractEntry = async (entry: Entry) => {
+    if (!hasArchive || busy) {
+      return;
+    }
+
     try {
       const dest = await pickDirectory(t("progress.chooseDestination"));
       if (dest !== null) {
