@@ -1,0 +1,16 @@
+[package]
+name = "zex-icon-gen"
+description = "SVG to PNG/ICO icon generator for ZexArch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+resvg.workspace = true
+tiny-skia.workspace = true
+png.workspace = true
+ico.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
