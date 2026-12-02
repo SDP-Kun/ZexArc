@@ -1,20 +1,23 @@
 //! 7z 读取器。
 //!
-//! 7z 把条目划分到若干「文件夹（folder）」中，同一文件夹里的条目共享一条
-//! 压缩流，固体（solid）归档因此只能从头顺序解压。`sevenz-rust` 没有按条目
-//! 随机访问的 API，所以 [`SevenZReader::read_entry`] 每次重新打开归档、从头
-//! 扫描到目标条目；读取靠后的条目会付出解压前序条目的代价，复杂度和归档
-//! 大小线性相关。
+//! 7z 把条目划分到若干「块（block / folder）」中，同一块里的条目共享一条
+//! 压缩流，固体（solid）归档的块内条目只能顺序解压。读取时只重新打开归档并
+//! 解码目标条目所在的块：块内目标之前的数据会被排空，其它块（包括目标之前
+//! 的块）不会构建解码器。因此解压代价只与目标块的前缀有关，而不是整个归档
+//! （头部解析仍需扫描一次元数据）。
 //!
 //! 7z 文件名一律以 UTF-16 存储，库返回的 `String` 已经完成解码，因此
 //! [`guess_encoding`] 看到的始终是合法 UTF-8，[`SevenZReader::detected_encoding`]
 //! 固定返回 [`Encoding::Utf8`]。
 
 use std::collections::HashMap;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sevenz_rust::{Archive, Error as SevenZError, Password, SevenZArchiveEntry, SevenZMethod};
+use sevenz_rust2::{
+    Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as SevenZError, NtTime, Password,
+};
 
 use zex_core::encoding::{guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
@@ -24,17 +27,25 @@ use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
 const READ_BUFFER: usize = 64 * 1024;
+/// 7z 起始头的固定长度：签名 6 + 版本 2 + 起始头 CRC 4 + 偏移 8 + 大小 8 + CRC 4。
+const START_HEADER_SIZE: usize = 32;
+/// 允许的最大 next-header 大小；防止损坏头部让依赖分配超大缓冲区。
+const MAX_NEXT_HEADER_SIZE: u64 = 64 * 1024 * 1024;
+/// Windows FILETIME 每秒的刻度数（100ns）。
+const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
+/// 1601-01-01 到 1970-01-01 的秒数。
+const FILETIME_UNIX_EPOCH_SECONDS: i64 = 11_644_473_600;
 
 /// 打开归档时缓存的条目元数据。
 ///
 /// 7z 的头部可能压缩甚至加密，但只需要解析一次；条目内容在读取时重新打开
-/// 归档顺序解压。
+/// 归档并只解码目标块。
 struct RawEntry {
     /// 库已从 UTF-16 解码出的条目名。
     name: String,
     /// 解压后的大小。
     size: u64,
-    /// 压缩后的大小；固体块只有首个条目记录整块的 packed size，其余未知。
+    /// 压缩后的大小；只有单 substream 的块才有准确的条目级数值。
     compressed: Option<u64>,
     /// 修改时间（Unix 秒）。
     mtime: Option<i64>,
@@ -42,11 +53,13 @@ struct RawEntry {
     is_dir: bool,
     /// 条目是否有内容流；目录与空文件没有。
     has_stream: bool,
-    /// 条目所在的文件夹是否使用 AES 加密。
+    /// 条目所在的块下标；无内容流时为 `None`。
+    block: Option<usize>,
+    /// 条目所在的块是否使用 AES 加密。
     encrypted: bool,
 }
 
-/// 基于 `sevenz-rust` 的 7z 读取器。
+/// 基于 `sevenz-rust2` 的 7z 读取器。
 pub struct SevenZReader {
     /// 归档文件路径，读取条目时据此重新打开。
     path: PathBuf,
@@ -67,30 +80,42 @@ impl SevenZReader {
     /// [`ErrorKind::Io`]，加密头等当前不支持的特性归为
     /// [`ErrorKind::Unsupported`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
-        let archive =
-            sevenz_rust::SevenZReader::open(path, Password::empty()).map_err(open_error)?;
-        let metadata = archive.archive();
+        let (_source, metadata) = open_archive(path)?;
+
+        // 每个块包含多少个有内容流的条目（即 substream 数）。只有恰好一个
+        // substream 时，库记录的 packed size 才是条目级压缩大小。
+        let mut substreams = vec![0usize; metadata.blocks.len()];
+        for (position, file) in metadata.files.iter().enumerate() {
+            if file.has_stream() {
+                if let Some(block) = block_index(&metadata, position) {
+                    if let Some(count) = substreams.get_mut(block) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
 
         let mut names = Vec::with_capacity(metadata.files.len());
         let mut files = Vec::with_capacity(metadata.files.len());
         let mut index = HashMap::with_capacity(metadata.files.len());
         for (position, file) in metadata.files.iter().enumerate() {
             names.push(file.name().as_bytes().to_vec());
-            let encrypted = is_encrypted(metadata, position, file);
+            let block = block_index(&metadata, position);
+            let encrypted = is_encrypted(&metadata, block, file);
+            let single_substream = block.is_some_and(|index| substreams.get(index) == Some(&1));
             if let Ok(path) = ArcPath::parse(file.name()) {
                 index.entry(path).or_insert(files.len());
             }
             files.push(RawEntry {
                 name: file.name().to_string(),
                 size: file.size(),
-                // 固体块只有第一个条目带整块的 packed size；其余条目没有
-                // 独立的压缩后大小，按未知处理。
-                compressed: (file.compressed_size > 0).then_some(file.compressed_size),
+                compressed: single_substream.then_some(file.compressed_size),
                 mtime: file
                     .has_last_modified_date
-                    .then(|| file.last_modified_date.to_unix_time()),
+                    .then(|| nt_time_to_unix_seconds(file.last_modified_date())),
                 is_dir: file.is_directory(),
                 has_stream: file.has_stream(),
+                block,
                 encrypted,
             });
         }
@@ -154,22 +179,26 @@ impl ArchiveReader for SevenZReader {
             // 目录与空文件都没有内容流，读取结果就是零字节。
             return Ok(());
         }
+        let block_index = raw.block.ok_or_else(|| {
+            ArchiveError::new(ErrorKind::Corrupt, "entry has no associated block")
+                .with_entry(path.as_str())
+        })?;
 
-        // 7z 的条目按文件夹分块压缩，固体块内后面的条目依赖前面的解压输出，
-        // 没有可用的随机访问 API。每次读取都重新打开归档并从头顺序扫描，
-        // 靠后的条目需要先解压（并丢弃）之前的所有条目。
-        let mut archive = sevenz_rust::SevenZReader::open(&self.path, Password::empty())
-            .map_err(|error| open_error(error).with_entry(path.as_str()))?;
+        // 只重新解析头部并解码目标条目所在的块。之前的块被直接跳过，之后的
+        // 块不会构建解码器；固体块内目标之前的条目仍需排空以推进共享解码流。
+        let (mut source, archive) =
+            open_archive(&self.path).map_err(|error| error.with_entry(path.as_str()))?;
+        let password = Password::empty();
+        let decoder = BlockDecoder::new(1, block_index, &archive, &password, &mut source);
 
         let mut matched = false;
         let mut expected = 0u64;
         let mut written = 0u64;
         let mut failure: Option<ArchiveError> = None;
-        archive
-            .for_each_entries(|entry, reader| {
+        decoder
+            .for_each_entries(&mut |entry, reader| {
                 if matched || failure.is_some() {
-                    // 命中目标或已经失败后不再处理后续块；返回 false 让当前
-                    // 文件夹立即停止。
+                    // 命中目标或已经失败后立即停止当前块。
                     return Ok(false);
                 }
                 let is_match =
@@ -218,28 +247,88 @@ impl ArchiveReader for SevenZReader {
     }
 }
 
+/// 打开归档：先做头部边界预校验，再交给依赖解析元数据。
+fn open_archive(path: &Path) -> Result<(File, Archive), ArchiveError> {
+    let mut source = File::open(path).map_err(io_error)?;
+    validate_start_header(&mut source)?;
+    let archive = Archive::read(&mut source, &Password::empty()).map_err(open_error)?;
+    Ok((source, archive))
+}
+
+/// 预校验 32 字节起始头，避免损坏的 `next_header_size` 让依赖分配超大缓冲区。
+///
+/// 只校验有 CRC 的常规起始头；`start_header_crc == 0` 时依赖会扫描文件末尾
+/// 重建头部，不存在可校验的 size 字段。
+fn validate_start_header(source: &mut File) -> Result<(), ArchiveError> {
+    let file_len = source.metadata().map_err(io_error)?.len();
+    if file_len < START_HEADER_SIZE as u64 {
+        return Err(corrupt("7z file shorter than its start header"));
+    }
+
+    let mut header = [0u8; START_HEADER_SIZE];
+    source
+        .read_exact(&mut header)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::UnexpectedEof => corrupt("7z start header truncated"),
+            _ => io_error(error),
+        })?;
+
+    let start_header_crc = u32::from_le_bytes(fixed(&header[8..12]));
+    if start_header_crc == 0 {
+        return Ok(());
+    }
+    let offset = u64::from_le_bytes(fixed(&header[12..20]));
+    let size = u64::from_le_bytes(fixed(&header[20..28]));
+    if size > MAX_NEXT_HEADER_SIZE {
+        return Err(corrupt(format!("7z next header too large: {size} bytes")));
+    }
+    let end = (START_HEADER_SIZE as u64)
+        .checked_add(offset)
+        .and_then(|end| end.checked_add(size))
+        .ok_or_else(|| corrupt("7z next header range overflows"))?;
+    if end > file_len {
+        return Err(corrupt(format!(
+            "7z next header out of bounds: ends at {end}, file is {file_len} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// 把固定长度的切片转换为数组；调用方保证长度正确。
+fn fixed<const N: usize>(bytes: &[u8]) -> [u8; N] {
+    bytes.try_into().expect("fixed-size slice")
+}
+
+/// 条目在归档中的块下标。
+fn block_index(archive: &Archive, position: usize) -> Option<usize> {
+    archive
+        .stream_map
+        .file_block_index
+        .get(position)
+        .copied()
+        .flatten()
+}
+
 /// 判断条目内容是否经过 AES 加密。
 ///
-/// 加密是整个文件夹块的属性，`sevenz-rust` 不直接在条目上暴露加密标志，
-/// 因此沿 stream map 找到条目所属文件夹并检查编码器链。没有内容流的条目
-/// （目录、空文件）不属于任何需要解密的块。
-fn is_encrypted(archive: &Archive, position: usize, file: &SevenZArchiveEntry) -> bool {
+/// 加密是整个块的属性，库不直接在条目上暴露加密标志，因此检查块编码器链。
+/// 没有内容流的条目（目录、空文件）不属于任何需要解密的块。
+fn is_encrypted(archive: &Archive, block: Option<usize>, file: &ArchiveEntry) -> bool {
     if !file.has_stream() {
         return false;
     }
-    let folder_index = archive
-        .stream_map
-        .file_folder_index
-        .get(position)
-        .copied()
-        .flatten();
-    let Some(folder) = folder_index.and_then(|index| archive.folders.get(index)) else {
+    let Some(block) = block.and_then(|index| archive.blocks.get(index)) else {
         return false;
     };
-    folder
+    block
         .coders
         .iter()
-        .any(|coder| coder.decompression_method_id() == SevenZMethod::ID_AES256SHA256)
+        .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
+}
+
+/// 把 Windows FILETIME（1601 起的 100ns 计数）转换为 Unix 秒。
+fn nt_time_to_unix_seconds(time: NtTime) -> i64 {
+    (u64::from(time) / FILETIME_TICKS_PER_SECOND) as i64 - FILETIME_UNIX_EPOCH_SECONDS
 }
 
 /// 把条目内容流写入 `out`，返回实际写出的字节数。
@@ -261,6 +350,11 @@ fn write_entry(reader: &mut dyn Read, out: &mut dyn std::io::Write) -> Result<u6
 /// 未找到目标条目。
 fn not_found(path: &ArcPath) -> ArchiveError {
     ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str())
+}
+
+/// 归档数据损坏。
+fn corrupt(detail: impl Into<String>) -> ArchiveError {
+    ArchiveError::new(ErrorKind::Corrupt, detail)
 }
 
 /// 底层 I/O 错误。

@@ -1,7 +1,8 @@
 use std::io::{Cursor, Write};
+use std::time::{Duration, SystemTime};
 
-use sevenz_rust::nt_time::FileTime;
-use sevenz_rust::{SevenZArchiveEntry, SevenZMethod, SevenZWriter};
+use sevenz_rust2::encoder_options::AesEncoderOptions;
+use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod, NtTime, SourceReader};
 use zex_core::encoding::Encoding;
 use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
 use zex_formats::sevenz_fmt::SevenZReader;
@@ -13,20 +14,15 @@ fn write_temp(bytes: &[u8]) -> tempfile::NamedTempFile {
     f
 }
 
-fn file_entry(name: &str, data: &[u8]) -> SevenZArchiveEntry {
-    let mut entry = SevenZArchiveEntry::new();
-    entry.name = name.to_string();
-    entry.has_stream = true;
-    entry.size = data.len() as u64;
-    entry
-}
-
-/// 用 `sevenz-rust` 的 writer 构造一个普通（非固体）7z 归档。
+/// 用 `sevenz-rust2` 的 writer 构造一个普通（非固体）7z 归档。
 fn make_7z(entries: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut writer = SevenZWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
     for (name, data) in entries {
         writer
-            .push_archive_entry(file_entry(name, data), Some(Cursor::new(data.to_vec())))
+            .push_archive_entry(
+                ArchiveEntry::new_file(name),
+                Some(Cursor::new(data.to_vec())),
+            )
             .unwrap();
     }
     writer.finish().unwrap().into_inner()
@@ -34,14 +30,57 @@ fn make_7z(entries: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// 构造一个只加密内容、不加密头的 7z 归档，使条目元数据仍可读取。
 fn make_encrypted_7z(name: &str, data: &[u8]) -> Vec<u8> {
-    let mut writer = SevenZWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
     writer.set_content_methods(vec![
-        sevenz_rust::AesEncoderOptions::new("secret".into()).into(),
-        SevenZMethod::LZMA2.into(),
+        AesEncoderOptions::new("secret".into()).into(),
+        EncoderMethod::LZMA2.into(),
     ]);
     writer.set_encrypt_header(false);
     writer
-        .push_archive_entry(file_entry(name, data), Some(Cursor::new(data.to_vec())))
+        .push_archive_entry(
+            ArchiveEntry::new_file(name),
+            Some(Cursor::new(data.to_vec())),
+        )
+        .unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+/// 构造混合归档：第一个块未加密，第二个块使用 AES 加密。
+fn make_mixed_7z(plain: &[u8], secret: &[u8]) -> Vec<u8> {
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    writer.set_encrypt_header(false);
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("plain.txt"),
+            Some(Cursor::new(plain.to_vec())),
+        )
+        .unwrap();
+    writer.set_content_methods(vec![
+        AesEncoderOptions::new("secret".into()).into(),
+        EncoderMethod::LZMA2.into(),
+    ]);
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("secret.txt"),
+            Some(Cursor::new(secret.to_vec())),
+        )
+        .unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+/// 把多个条目压进同一个固体块。
+fn make_solid_7z(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let archive_entries: Vec<ArchiveEntry> = entries
+        .iter()
+        .map(|(name, _)| ArchiveEntry::new_file(name))
+        .collect();
+    let readers: Vec<SourceReader<Cursor<Vec<u8>>>> = entries
+        .iter()
+        .map(|(_, data)| SourceReader::new(Cursor::new(data.to_vec())))
+        .collect();
+    writer
+        .push_archive_entries(archive_entries, readers)
         .unwrap();
     writer.finish().unwrap().into_inner()
 }
@@ -116,12 +155,93 @@ fn encrypted_7z_entry_read_is_unsupported() {
 }
 
 #[test]
-fn mtime_is_unix_seconds() {
-    let mut entry = file_entry("stamped.txt", b"x");
-    entry.has_last_modified_date = true;
-    entry.last_modified_date = FileTime::from_unix_time(1_704_067_200).unwrap();
+fn reads_plain_entry_before_encrypted_block() {
+    let f = write_temp(&make_mixed_7z(b"readable plain data", b"top secret"));
 
-    let mut writer = SevenZWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].path.as_str(), "plain.txt");
+    assert!(!entries[0].encrypted);
+    assert_eq!(entries[1].path.as_str(), "secret.txt");
+    assert!(entries[1].encrypted);
+
+    // 只解码目标块：后面的加密块不能被构建，否则空密码会返回 Unsupported。
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("plain.txt").unwrap())
+            .unwrap(),
+        b"readable plain data"
+    );
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("secret.txt").unwrap())
+            .unwrap_err()
+            .kind,
+        ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn solid_block_reports_sizes_without_per_entry_compressed_size() {
+    let first = b"first entry in the solid block";
+    let second = b"second entry in the same solid block";
+    let f = write_temp(&make_solid_7z(&[
+        ("one.txt", first.as_slice()),
+        ("two.bin", second.as_slice()),
+    ]));
+
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].size, first.len() as u64);
+    assert_eq!(entries[1].size, second.len() as u64);
+    // 固体块的首个条目只带整块的 packed size，不能当作条目级压缩大小。
+    assert_eq!(entries[0].compressed, None);
+    assert_eq!(entries[1].compressed, None);
+
+    // 块内顺序读取：读取第二个条目时先排空第一个条目。
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("one.txt").unwrap())
+            .unwrap(),
+        first
+    );
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("two.bin").unwrap())
+            .unwrap(),
+        second
+    );
+}
+
+#[test]
+fn chinese_names_round_trip() {
+    let content = "中文内容".as_bytes();
+    let f = write_temp(&make_7z(&[("报告/中文.txt", content)]));
+
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    assert_eq!(reader.detected_encoding(), Encoding::Utf8);
+
+    let entries = reader.entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path.as_str(), "报告/中文.txt");
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("报告/中文.txt").unwrap())
+            .unwrap(),
+        content
+    );
+}
+
+#[test]
+fn mtime_is_unix_seconds() {
+    let mut entry = ArchiveEntry::new_file("stamped.txt");
+    entry.has_last_modified_date = true;
+    entry.last_modified_date =
+        NtTime::try_from(SystemTime::UNIX_EPOCH + Duration::from_secs(1_704_067_200)).unwrap();
+
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
     writer
         .push_archive_entry(entry, Some(Cursor::new(b"x".to_vec())))
         .unwrap();
@@ -135,17 +255,13 @@ fn mtime_is_unix_seconds() {
 
 #[test]
 fn lists_directory_entry() {
-    let mut directory = SevenZArchiveEntry::new();
-    directory.name = "dir".to_string();
-    directory.is_directory = true;
-
-    let mut writer = SevenZWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
     writer
-        .push_archive_entry(directory, None::<Cursor<Vec<u8>>>)
+        .push_archive_entry(ArchiveEntry::new_directory("dir"), None::<Cursor<Vec<u8>>>)
         .unwrap();
     writer
         .push_archive_entry(
-            file_entry("dir/a.txt", b"inside"),
+            ArchiveEntry::new_file("dir/a.txt"),
             Some(Cursor::new(b"inside".to_vec())),
         )
         .unwrap();
@@ -173,4 +289,29 @@ fn traversal_entry_is_rejected() {
     let mut reader = SevenZReader::open(f.path()).unwrap();
     let error = reader.entries().unwrap_err();
     assert_eq!(error.kind, ErrorKind::UnsafePath);
+}
+
+#[test]
+fn oversized_next_header_reports_corrupt() {
+    // 32 字节起始头：签名 + 版本 + 有效 CRC + 偏移 0 + 超大 next-header 大小。
+    let mut header = [0u8; 32];
+    header[..6].copy_from_slice(b"7z\xBC\xAF\x27\x1C");
+    header[6] = 0;
+    header[7] = 4;
+    header[12..20].copy_from_slice(&0u64.to_le_bytes());
+    let huge = 64 * 1024 * 1024u64 + 1;
+    header[20..28].copy_from_slice(&huge.to_le_bytes());
+    let crc = crc32fast::hash(&header[12..32]);
+    header[8..12].copy_from_slice(&crc.to_le_bytes());
+
+    let f = write_temp(&header);
+    let Err(error) = SevenZReader::open(f.path()) else {
+        panic!("oversized next header must be rejected");
+    };
+    assert_eq!(error.kind, ErrorKind::Corrupt);
+    assert!(
+        error.detail.contains("too large"),
+        "unexpected detail: {}",
+        error.detail
+    );
 }

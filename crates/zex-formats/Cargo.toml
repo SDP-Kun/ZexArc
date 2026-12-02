@@ -16,8 +16,9 @@ bzip2 = "0.6"
 # 实现进入发布默认；两者都需要 C 工具链。
 xz2 = "=0.1.7"
 zstd = "=0.14.5"
-# 纯 Rust 的 7z 实现；关闭默认的压缩器特性，读取侧只需要解压。
-sevenz-rust = { version = "0.6.1", default-features = false }
+# 维护中的 7z 实现（原 sevenz-rust 的官方 fork）。关闭默认特性，只启用
+# 读取需要的解压器；LZMA / LZMA2 为内置，BZip2 / PPMd / Deflate 需显式开启。
+sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["bzip2", "ppmd", "deflate"] }
 # UnRAR 引擎的 Rust 移植，只读；默认的 aws-lc 加密后端需要 C 工具链，
 # 改用纯 Rust 后端。密码支持属于后续 Wave，当前只读未加密条目。
 unrar-rs = { version = "0.16.10", default-features = false, features = ["crypto-rust"] }
@@ -26,5 +27,5 @@ unrar-rs = { version = "0.16.10", default-features = false, features = ["crypto-
 tempfile.workspace = true
 encoding_rs.workspace = true
 crc32fast.workspace = true
-# 测试夹具由同一实现的 writer 生成；`aes256` 只在测试构建中启用。
-sevenz-rust = { version = "0.6.1", features = ["compress", "aes256"] }
+# 测试夹具由同一实现的 writer 生成；`compress` / `aes256` 只在测试构建中启用。
+sevenz-rust2 = { version = "0.20.2", default-features = false, features = ["compress", "aes256", "bzip2", "ppmd", "deflate"] }
