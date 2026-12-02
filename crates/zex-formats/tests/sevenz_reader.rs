@@ -315,3 +315,51 @@ fn oversized_next_header_reports_corrupt() {
         error.detail
     );
 }
+
+#[test]
+fn zero_start_header_crc_with_nonzero_fields_reports_corrupt() {
+    // 起始头 CRC 为 0，但后 20 字节非零且声明了超大的 next-header 大小。
+    // 依赖可能把这种头部当作常规头部用 CRC 0 校验，必须在预校验阶段拒绝。
+    let mut header = [0u8; 32];
+    header[..6].copy_from_slice(b"7z\xBC\xAF\x27\x1C");
+    header[6] = 0;
+    header[7] = 4;
+    let huge = 64 * 1024 * 1024u64 + 1;
+    header[20..28].copy_from_slice(&huge.to_le_bytes());
+
+    let f = write_temp(&header);
+    let Err(error) = SevenZReader::open(f.path()) else {
+        panic!("zero start header CRC with non-zero fields must be rejected");
+    };
+    assert_eq!(error.kind, ErrorKind::Corrupt);
+    assert!(
+        error.detail.contains("zero start header CRC"),
+        "unexpected detail: {}",
+        error.detail
+    );
+}
+
+#[test]
+fn replaced_archive_with_fewer_blocks_reports_corrupt() {
+    let file = write_temp(&make_7z(&[
+        ("first.txt", b"first"),
+        ("second.txt", b"second"),
+    ]));
+    let temp_path = file.into_temp_path();
+    let path = temp_path.to_path_buf();
+    let mut reader = SevenZReader::open(&path).unwrap();
+    assert_eq!(reader.entries().unwrap().len(), 2);
+
+    // 打开后把文件替换成只有 1 个块的合法 7z；缓存中的块 1 已越界。
+    std::fs::write(&path, make_7z(&[("only.txt", b"only")])).unwrap();
+
+    let Err(error) = reader.read_entry_bytes(&ArcPath::parse("second.txt").unwrap()) else {
+        panic!("stale block index must be rejected instead of panicking");
+    };
+    assert_eq!(error.kind, ErrorKind::Corrupt);
+    assert!(
+        error.detail.contains("changed since it was opened"),
+        "unexpected detail: {}",
+        error.detail
+    );
+}

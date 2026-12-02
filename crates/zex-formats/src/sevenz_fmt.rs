@@ -188,6 +188,23 @@ impl ArchiveReader for SevenZReader {
         // 块不会构建解码器；固体块内目标之前的条目仍需排空以推进共享解码流。
         let (mut source, archive) =
             open_archive(&self.path).map_err(|error| error.with_entry(path.as_str()))?;
+
+        // TOCTOU 防护：文件可能在 open 与本次读取之间被替换成块数更少的另一个
+        // 合法 7z。缓存的块下标不能直接交给依赖索引，否则会越界 panic。
+        let block_valid = block_index < archive.blocks.len()
+            && archive
+                .stream_map
+                .block_first_file_index
+                .get(block_index)
+                .is_some_and(|&first_file| first_file < archive.files.len());
+        if !block_valid {
+            return Err(ArchiveError::new(
+                ErrorKind::Corrupt,
+                "archive changed since it was opened",
+            )
+            .with_entry(path.as_str()));
+        }
+
         let password = Password::empty();
         let decoder = BlockDecoder::new(1, block_index, &archive, &password, &mut source);
 
@@ -274,8 +291,13 @@ fn validate_start_header(source: &mut File) -> Result<(), ArchiveError> {
         })?;
 
     let start_header_crc = u32::from_le_bytes(fixed(&header[8..12]));
-    if start_header_crc == 0 {
-        return Ok(());
+    // CRC 为 0 且后 20 字节全 0 是依赖的「扫描文件末尾重建头部」模式；只要
+    // 任一字节非 0，依赖会按常规起始头解析并用 0 校验可伪造的 CRC，必须在
+    // 进入依赖前拒绝，不能跳过下面的边界检查。
+    if start_header_crc == 0 && header[12..32].iter().any(|&byte| byte != 0) {
+        return Err(corrupt(
+            "7z zero start header CRC with non-zero header fields",
+        ));
     }
     let offset = u64::from_le_bytes(fixed(&header[12..20]));
     let size = u64::from_le_bytes(fixed(&header[20..28]));
