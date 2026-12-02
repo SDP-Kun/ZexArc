@@ -8,14 +8,27 @@
   "archive": {
     "empty": "拖入一个压缩包，或点「打开」",
     "entries": "{{count}} 个项目",
-    "compressedOf": "压缩率 {{pct}}%"
+    "entries_one": "{{count}} 个项目",
+    "entries_other": "{{count}} 个项目",
+    "compressedOf": "压缩率 {{pct}}%",
+    "formatsHint": "支持 ZIP 与 TAR",
+    "name": "名称",
+    "size": "大小",
+    "compressed": "压缩后",
+    "ratio": "压缩率",
+    "modified": "修改时间",
+    "encrypted": "已加密",
+    "totalSize": "共 {{size}}",
+    "totalCompressed": "压缩后 {{size}}"
   },
   "settings": {
     "theme": "主题",
     "themeSystem": "跟随系统",
     "themeLight": "浅色",
     "themeDark": "深色",
-    "language": "语言"
+    "language": "语言",
+    "languageZh": "中文",
+    "languageEn": "English"
   },
   "errors": {
     "WrongPassword": "密码错误",

@@ -1,0 +1,411 @@
+/* 主窗口骨架：工具栏 / 文件表 / 状态栏三段式，全部使用 --zx-* token。 */
+
+.zx-app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.zx-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  background: var(--zx-panel);
+}
+
+/* ---------- 工具栏 ---------- */
+
+.zx-toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 52px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--zx-border);
+  background: var(--zx-panel);
+  user-select: none;
+}
+
+.zx-brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding-right: 8px;
+}
+
+.zx-brand__mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  border-radius: 7px;
+  background: var(--zx-accent);
+  color: var(--zx-accent-contrast);
+}
+
+.zx-brand__name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.zx-toolbar__actions,
+.zx-toolbar__controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.zx-toolbar__spacer {
+  flex: 1;
+}
+
+.zx-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid var(--zx-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zx-text);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.zx-button:hover:not(:disabled) {
+  background: var(--zx-hover);
+}
+
+.zx-button:focus-visible {
+  outline: 2px solid var(--zx-accent);
+  outline-offset: 2px;
+}
+
+.zx-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.zx-button--primary {
+  border-color: transparent;
+  background: var(--zx-accent);
+  color: var(--zx-accent-contrast);
+}
+
+.zx-button--primary:hover:not(:disabled) {
+  background: var(--zx-accent-hover);
+}
+
+.zx-segment {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--zx-border);
+  border-radius: 7px;
+}
+
+.zx-segment__btn {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--zx-text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.zx-segment__btn:hover {
+  background: var(--zx-hover);
+  color: var(--zx-text);
+}
+
+.zx-segment__btn:focus-visible {
+  outline: 2px solid var(--zx-accent);
+  outline-offset: 1px;
+}
+
+.zx-segment__btn[aria-pressed="true"] {
+  background: var(--zx-accent-soft);
+  color: var(--zx-accent);
+}
+
+.zx-segment--text .zx-segment__btn {
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+
+/* ---------- 文件表 ---------- */
+
+.zx-table {
+  --zx-scrollbar-w: 12px;
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.zx-table__header {
+  flex: none;
+  height: var(--zx-row-h);
+  padding: 0 calc(12px + var(--zx-scrollbar-w)) 0 12px;
+  border-bottom: 1px solid var(--zx-border);
+  color: var(--zx-text-2);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.zx-table__header-row,
+.zx-table__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 84px 104px 116px;
+  align-items: center;
+}
+
+.zx-table__header-row {
+  height: 100%;
+}
+
+.zx-table__header .zx-cell--name {
+  /* 与行内文件图标的右侧文字起点对齐 */
+  padding-left: 26px;
+}
+
+.zx-table__viewport {
+  flex: 1;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  background: var(--zx-panel);
+  scrollbar-gutter: stable;
+}
+
+.zx-table__viewport::-webkit-scrollbar {
+  width: var(--zx-scrollbar-w);
+}
+
+.zx-table__viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.zx-table__viewport::-webkit-scrollbar-thumb {
+  border: 3px solid var(--zx-panel);
+  border-radius: 6px;
+  background: var(--zx-border);
+}
+
+.zx-table__viewport::-webkit-scrollbar-thumb:hover {
+  background: var(--zx-text-2);
+}
+
+.zx-table__canvas {
+  position: relative;
+  width: 100%;
+}
+
+.zx-table__row {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  padding: 0 12px;
+  color: var(--zx-text);
+  font-size: 13px;
+}
+
+.zx-table__row:hover {
+  background: var(--zx-hover);
+}
+
+.zx-table__row--dir .zx-name {
+  font-weight: 500;
+}
+
+.zx-cell {
+  min-width: 0;
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zx-cell--name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-left: 4px;
+}
+
+.zx-cell--num {
+  color: var(--zx-text-2);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.zx-cell--ratio {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.zx-row-icon {
+  flex: none;
+  color: var(--zx-text-2);
+}
+
+.zx-row-lock {
+  flex: none;
+  color: var(--zx-text-2);
+}
+
+.zx-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zx-name__dir {
+  color: var(--zx-text-2);
+}
+
+.zx-ratio__track {
+  flex: none;
+  width: 40px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--zx-track);
+}
+
+.zx-ratio__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--zx-accent);
+}
+
+.zx-ratio__value {
+  min-width: 30px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+/* ---------- 空状态 ---------- */
+
+.zx-empty {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: 32px;
+  background: var(--zx-panel);
+}
+
+.zx-empty__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: min(440px, 100%);
+  padding: 44px 32px;
+  border: 1px dashed var(--zx-border);
+  border-radius: calc(var(--zx-radius) + 6px);
+  text-align: center;
+}
+
+.zx-empty__icon {
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 2px;
+  border-radius: 16px;
+  background: var(--zx-accent-soft);
+  color: var(--zx-accent);
+}
+
+.zx-empty__title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.zx-empty__hint {
+  margin: 0;
+  color: var(--zx-text-2);
+  font-size: 12px;
+}
+
+/* ---------- 状态栏 ---------- */
+
+.zx-statusbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 14px;
+  border-top: 1px solid var(--zx-border);
+  background: var(--zx-panel);
+  color: var(--zx-text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  user-select: none;
+}
+
+.zx-statusbar__count {
+  color: var(--zx-text);
+  font-weight: 500;
+}
+
+.zx-statusbar__sep {
+  opacity: 0.55;
+}
+
+/* ---------- 辅助 ---------- */
+
+.zx-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 720px) {
+  .zx-brand__name {
+    display: none;
+  }
+
+  .zx-toolbar {
+    gap: 6px;
+    padding: 0 10px;
+  }
+
+  .zx-toolbar__actions,
+  .zx-toolbar__controls {
+    gap: 6px;
+  }
+}

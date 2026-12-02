@@ -7,6 +7,11 @@
   --zx-text: #1B1B1B;
   --zx-text-2: #6E6E6E;
   --zx-accent: #0F62C8;
+  --zx-accent-hover: #0B55AF;
+  --zx-accent-contrast: #FFFFFF;
+  --zx-accent-soft: color-mix(in srgb, var(--zx-accent) 12%, transparent);
+  --zx-hover: color-mix(in srgb, var(--zx-text) 5%, transparent);
+  --zx-track: color-mix(in srgb, var(--zx-text) 10%, transparent);
   --zx-row-h: 32px;
   --zx-radius: 8px;
 }
@@ -20,6 +25,11 @@
   --zx-text: #E6EAEE;
   --zx-text-2: #8D97A2;
   --zx-accent: #E8A33D;
+  --zx-accent-hover: #F2B45C;
+  --zx-accent-contrast: #14181C;
+  --zx-accent-soft: color-mix(in srgb, var(--zx-accent) 18%, transparent);
+  --zx-hover: color-mix(in srgb, var(--zx-text) 7%, transparent);
+  --zx-track: color-mix(in srgb, var(--zx-text) 14%, transparent);
   --zx-row-h: 32px;
   --zx-radius: 8px;
 }

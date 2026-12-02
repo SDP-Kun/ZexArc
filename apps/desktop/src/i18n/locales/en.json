@@ -8,14 +8,27 @@
   "archive": {
     "empty": "Drop an archive here, or click “Open”",
     "entries": "{{count}} items",
-    "compressedOf": "{{pct}}% of original size"
+    "entries_one": "{{count}} item",
+    "entries_other": "{{count}} items",
+    "compressedOf": "{{pct}}% of original size",
+    "formatsHint": "ZIP and TAR supported",
+    "name": "Name",
+    "size": "Size",
+    "compressed": "Compressed",
+    "ratio": "Ratio",
+    "modified": "Modified",
+    "encrypted": "Encrypted",
+    "totalSize": "{{size}} total",
+    "totalCompressed": "{{size}} compressed"
   },
   "settings": {
     "theme": "Theme",
     "themeSystem": "Follow system",
     "themeLight": "Light",
     "themeDark": "Dark",
-    "language": "Language"
+    "language": "Language",
+    "languageZh": "中文",
+    "languageEn": "English"
   },
   "errors": {
     "WrongPassword": "Wrong password",
