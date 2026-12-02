@@ -15,7 +15,7 @@ use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
-use zex_core::Entry;
+use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
 const READ_BUFFER: usize = 64 * 1024;
@@ -80,10 +80,13 @@ impl ArchiveReader for ZipReader {
                 path,
                 size: file.size(),
                 compressed: Some(file.compressed_size()),
+                // DOS 时间没有时区，只是写入者本机的墙钟时间；按 UTC 读出
+                // 保存原值，前端展示时同样按 UTC 渲染，避免二次偏移。
                 mtime: file
                     .last_modified()
                     .and_then(|datetime| time::PrimitiveDateTime::try_from(datetime).ok())
                     .map(|time| time.assume_utc().unix_timestamp()),
+                mtime_kind: MtimeKind::WallClock,
                 is_dir: file.is_dir(),
                 encrypted: file.encrypted(),
             };

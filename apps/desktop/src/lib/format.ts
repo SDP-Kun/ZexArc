@@ -1,3 +1,5 @@
+import type { MtimeKind } from "./types";
+
 /** 字节单位；只做到 GB，超出后继续用 GB 表示。 */
 const BYTE_UNITS = ["B", "KB", "MB", "GB"] as const;
 
@@ -33,12 +35,16 @@ export function formatBytes(bytes: number, locale: string): string {
 }
 
 /**
- * 把 Unix 秒时间戳格式化为本地日期时间（24 小时制）。
+ * 把时间戳格式化为日期时间（24 小时制）。
+ *
+ * `unix` 是 UTC 绝对时刻，按本机时区展示；`wall_clock` 没有时区信息，
+ * 按 UTC 展示存储时的墙钟原值，避免非 UTC 用户看到二次偏移。
  * `null` 或无有效时间时返回破折号。
  */
 export function formatTime(
   unixSeconds: number | null,
   locale: string,
+  kind: MtimeKind,
 ): string {
   if (unixSeconds === null || !Number.isFinite(unixSeconds)) {
     return DASH;
@@ -56,5 +62,6 @@ export function formatTime(
     hour: "2-digit",
     minute: "2-digit",
     hour12: false,
+    ...(kind === "wall_clock" ? { timeZone: "UTC" } : {}),
   }).format(date);
 }

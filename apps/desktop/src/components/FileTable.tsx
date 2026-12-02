@@ -284,7 +284,7 @@ export function FileTable({ entries }: { entries: Entry[] }) {
                 </span>
 
                 <span className="zx-cell zx-cell--num" role="cell">
-                  {formatTime(entry.mtime, locale)}
+                  {formatTime(entry.mtime, locale, entry.mtime_kind)}
                 </span>
               </div>
             );

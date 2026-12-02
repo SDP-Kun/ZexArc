@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use zex_core::encoding::Encoding;
-use zex_core::{ArcPath, ArchiveReader, ErrorKind};
+use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
 use zex_formats::zip_fmt::ZipReader;
 
 mod support;
@@ -36,6 +36,17 @@ fn lists_entries_in_order() {
     assert_eq!(entries[0].path.as_str(), "a.txt");
     assert_eq!(entries[0].size, 3);
     assert_eq!(entries[1].path.as_str(), "dir/b.bin");
+}
+
+#[test]
+fn dos_mtime_is_marked_as_wall_clock() {
+    // support::make_zip 固定写入 DOS 时间 00:00:00、日期 2024-01-01。
+    let bytes = make_zip(&[(b"a.txt", b"x")]);
+    let f = write_temp(&bytes);
+    let mut r = ZipReader::open(f.path()).unwrap();
+    let entries = r.entries().unwrap();
+    assert_eq!(entries[0].mtime, Some(1_704_067_200));
+    assert_eq!(entries[0].mtime_kind, MtimeKind::WallClock);
 }
 
 #[test]

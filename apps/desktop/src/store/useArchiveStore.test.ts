@@ -17,6 +17,7 @@ const ENTRY: Entry = {
   size: 5,
   compressed: 3,
   mtime: 1_764_500_000,
+  mtime_kind: "unix",
   is_dir: false,
   encrypted: false,
 };

@@ -13,7 +13,7 @@ use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
-use zex_core::Entry;
+use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
 const READ_BUFFER: usize = 64 * 1024;
@@ -81,6 +81,7 @@ impl ArchiveReader for TarReader {
                     .mtime()
                     .ok()
                     .and_then(|seconds| i64::try_from(seconds).ok()),
+                mtime_kind: MtimeKind::Unix,
                 is_dir,
                 encrypted: false,
             });
@@ -228,6 +229,26 @@ mod tests {
         assert_eq!(entries[0].path.as_str(), "a.txt");
         assert_eq!(entries[0].size, 3);
         assert_eq!(entries[1].path.as_str(), "dir/b.txt");
+    }
+
+    #[test]
+    fn tar_mtime_is_unix() {
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(0o644);
+        header.set_mtime(1_704_067_200);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "a.txt", &b"x"[..])
+            .unwrap();
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&builder.into_inner().unwrap()).unwrap();
+
+        let mut r = TarReader::open(f.path()).unwrap();
+        let entries = r.entries().unwrap();
+        assert_eq!(entries[0].mtime, Some(1_704_067_200));
+        assert_eq!(entries[0].mtime_kind, MtimeKind::Unix);
     }
 
     #[test]

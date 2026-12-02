@@ -26,6 +26,7 @@ function makeEntries(count: number): Entry[] {
     size: 1024 + index,
     compressed: Math.floor((1024 + index) * 0.4),
     mtime: 1_764_500_000 - index,
+    mtime_kind: "unix",
     is_dir: false,
     encrypted: false,
   }));

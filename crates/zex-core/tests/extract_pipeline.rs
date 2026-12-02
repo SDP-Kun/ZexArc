@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use zex_core::extract::{extract, ConflictPolicy, ExtractOptions};
 use zex_core::limits::Limits;
 use zex_core::progress::{CancelToken, NoopProgress, ProgressSink};
-use zex_core::{ArcPath, ArchiveError, ArchiveReader, Entry, ErrorKind};
+use zex_core::{ArcPath, ArchiveError, ArchiveReader, Entry, ErrorKind, MtimeKind};
 
 struct FakeReader {
     files: HashMap<String, Vec<u8>>,
@@ -66,6 +66,7 @@ fn entry(path: &str, size: u64) -> Entry {
         size,
         compressed: Some(size / 2),
         mtime: None,
+        mtime_kind: MtimeKind::Unix,
         is_dir: false,
         encrypted: false,
     }
@@ -331,6 +332,7 @@ fn cancel_removes_directories_created_by_this_run() {
             size: 0,
             compressed: None,
             mtime: None,
+            mtime_kind: MtimeKind::Unix,
             is_dir: true,
             encrypted: false,
         },
