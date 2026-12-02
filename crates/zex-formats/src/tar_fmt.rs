@@ -61,11 +61,17 @@ impl ArchiveReader for TarReader {
             let entry = entry.map_err(tar_error)?;
             let raw = entry.path_bytes();
             let decoded = decode_name(&raw, encoding);
+            let header = entry.header();
+            let is_dir = header.entry_type().is_dir();
+            // GNU tar 用 `./` 表示归档根目录，规范化后是空路径，并不是可解包
+            // 条目。仅对目录条目忽略；非目录条目出现同样的名字仍属非法路径。
+            if is_dir && is_root_marker(&decoded) {
+                continue;
+            }
             let path = ArcPath::parse(&decoded).map_err(|error| {
                 ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
                     .with_entry(String::from_utf8_lossy(&raw).into_owned())
             })?;
-            let header = entry.header();
             entries.push(Entry {
                 path,
                 size: entry.size(),
@@ -75,7 +81,7 @@ impl ArchiveReader for TarReader {
                     .mtime()
                     .ok()
                     .and_then(|seconds| i64::try_from(seconds).ok()),
-                is_dir: header.entry_type().is_dir(),
+                is_dir,
                 encrypted: false,
             });
         }
@@ -132,6 +138,12 @@ impl ArchiveReader for TarReader {
         self.read_entry(path, &mut bytes)?;
         Ok(bytes)
     }
+}
+
+/// 判断解码后的路径是否只由 `.` 与分隔符组成，即归档根目录的标记。
+fn is_root_marker(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .all(|segment| segment.is_empty() || segment == ".")
 }
 
 /// 探测整批文件名的编码。
@@ -191,6 +203,22 @@ mod tests {
         f
     }
 
+    /// 追加一个名字为原始字节、类型可控的条目。
+    fn append_raw(
+        builder: &mut tar::Builder<Vec<u8>>,
+        name: &[u8],
+        data: &[u8],
+        entry_type: tar::EntryType,
+    ) {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_entry_type(entry_type);
+        header.as_old_mut().name[..name.len()].copy_from_slice(name);
+        header.set_cksum();
+        builder.append(&header, data).unwrap();
+    }
+
     #[test]
     fn lists_tar_entries() {
         let f = write_tar(&[("a.txt", b"aaa"), ("dir/b.txt", b"bb")]);
@@ -226,5 +254,24 @@ mod tests {
 
         let mut r = TarReader::open(f.path()).unwrap();
         assert!(matches!(r.entries(), Err(e) if e.kind == ErrorKind::UnsafePath));
+    }
+
+    #[test]
+    fn root_directory_entry_is_skipped() {
+        let mut builder = tar::Builder::new(Vec::new());
+        append_raw(&mut builder, b"./", b"", tar::EntryType::Directory);
+        append_raw(&mut builder, b"./a.txt", b"hi", tar::EntryType::Regular);
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&builder.into_inner().unwrap()).unwrap();
+
+        let mut r = TarReader::open(f.path()).unwrap();
+        let entries = r.entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path.as_str(), "a.txt");
+        assert_eq!(
+            r.read_entry_bytes(&ArcPath::parse("a.txt").unwrap())
+                .unwrap(),
+            b"hi"
+        );
     }
 }
