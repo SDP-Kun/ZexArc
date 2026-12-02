@@ -10,9 +10,9 @@ struct FakeReader {
 }
 
 impl FakeReader {
-    fn new(files: impl IntoIterator<Item = (&'static str, Vec<u8>)>) -> Self {
+    fn new<S: Into<String>>(files: impl IntoIterator<Item = (S, Vec<u8>)>) -> Self {
         Self {
-            files: files.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            files: files.into_iter().map(|(k, v)| (k.into(), v)).collect(),
             fail_on: None,
         }
     }
@@ -36,8 +36,11 @@ impl ArchiveReader for FakeReader {
         if self.fail_on.as_deref() == Some(path.as_str()) {
             return Err(ArchiveError::new(ErrorKind::Corrupt, "fixture"));
         }
-        out.write_all(self.files.get(path.as_str()).unwrap())
-            .unwrap();
+        // 与真实 reader 一致：分块写并传播 writer 错误，而不是 panic。
+        for chunk in self.files.get(path.as_str()).unwrap().chunks(64 * 1024) {
+            out.write_all(chunk)
+                .map_err(|error| ArchiveError::new(ErrorKind::Io, error.to_string()))?;
+        }
         Ok(())
     }
 
@@ -224,6 +227,72 @@ fn failed_overwrite_preserves_original_and_leaves_no_temp_file() {
         "original"
     );
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn cancel_during_large_entry_returns_promptly() {
+    let dir = tempfile::tempdir().unwrap();
+    let size = 200 * 1024;
+    let mut reader = FakeReader::new([("big.bin", vec![b'x'; size])]);
+    let token = CancelToken::new();
+    let sink = CancelAfterFirstBytes(token.clone());
+    let err = extract(
+        &mut reader,
+        &[entry("big.bin", size as u64)],
+        &opts(dir.path(), ConflictPolicy::Overwrite),
+        &sink,
+        &token,
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+/// 改名后的绝对路径超过 259 个 UTF-16 单元时必须带 `\\?\` 前缀才能创建。
+#[cfg(windows)]
+#[test]
+fn long_path_rename_target_is_verbatim() {
+    use std::os::windows::ffi::OsStrExt;
+
+    fn wide_len(path: &std::path::Path) -> usize {
+        path.as_os_str().encode_wide().count()
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let base_len = wide_len(dir.path()) + 1;
+    let name_len = 259usize
+        .checked_sub(base_len)
+        .expect("temp directory path too long for this test");
+    assert!(
+        name_len > 8 && name_len <= 255,
+        "unsupported file-name length: {name_len}"
+    );
+    let stem = "f".repeat(name_len - ".txt".len());
+    let name = format!("{stem}.txt");
+    let original = dir.path().join(&name);
+    assert_eq!(wide_len(&original), 259);
+    std::fs::write(&original, "old").unwrap();
+
+    let mut reader = FakeReader::new([(name.as_str(), b"new".to_vec())]);
+    let report = extract(
+        &mut reader,
+        &[entry(&name, 3)],
+        &opts(dir.path(), ConflictPolicy::Rename),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(report.written, 1);
+    let (recorded, renamed) = &report.renamed[0];
+    assert_eq!(recorded, &name);
+    assert_eq!(renamed, &format!("{stem} (1).txt"));
+
+    // 改名后的 263 字符路径只有加 `\\?\` 才能读取，验证实现确实使用了前缀。
+    let renamed_path = dir.path().join(renamed);
+    let verbatim = format!(r"\\?\{}", renamed_path.display());
+    assert_eq!(std::fs::read_to_string(verbatim).unwrap(), "new");
+    assert_eq!(std::fs::read_to_string(&original).unwrap(), "old");
 }
 
 #[test]

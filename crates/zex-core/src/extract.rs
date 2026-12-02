@@ -265,7 +265,8 @@ fn resolve_conflict(
 fn create_temp_file(dir: &Path) -> std::io::Result<(PathBuf, File)> {
     loop {
         let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = dir.join(format!(".zex-tmp-{}-{counter}", std::process::id()));
+        // 临时文件名可能把 240–259 字符的父路径推过 259，逐次套用长路径处理。
+        let path = allow_long_path(dir.join(format!(".zex-tmp-{}-{counter}", std::process::id())));
         match OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -291,7 +292,9 @@ fn free_name(target: &Path) -> PathBuf {
             Some(extension) => format!("{stem} ({n}).{extension}"),
             None => format!("{stem} ({n})"),
         };
-        let candidate = parent.join(name);
+        // 追加后缀可能让原本合法的路径越过 259 字符，因此对每个候选名
+        // 重新套用长路径处理。
+        let candidate = allow_long_path(parent.join(name));
         if !candidate.exists() {
             return candidate;
         }
@@ -361,10 +364,9 @@ impl<'a> EntryWriter<'a> {
 impl Write for EntryWriter<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if self.aborted {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "extraction cancelled",
-            ));
+            // 必须用不可重试的错误：`write_all` 会忽略 `Interrupted` 并反复
+            // 调用 `write`，而取消状态不会自行恢复，会造成死循环。
+            return Err(std::io::Error::other("extract cancelled"));
         }
         let written = self.file.write(buf)?;
         self.total += written as u64;
@@ -382,14 +384,21 @@ impl Write for EntryWriter<'_> {
 
 /// 在 Windows 上为超过 `MAX_PATH` 的绝对路径加 `\\?\` 前缀。
 ///
-/// 非 Windows 平台恒等返回。`ArcPath` 已保证各段不含 `.` / `..`，因此
-/// verbatim 前缀不会改变路径语义。
+/// 非 Windows 平台恒等返回。已带 `\\?\` 前缀的路径原样返回，因此可以安全地
+/// 对同一路径重复调用；UNC 路径使用 `\\?\UNC\server\share` 形式。
+/// `ArcPath` 已保证各段不含 `.` / `..`，因此 verbatim 前缀不会改变路径语义。
 #[cfg(windows)]
 fn allow_long_path(path: PathBuf) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
+    // `\\?\`
+    const VERBATIM_PREFIX: [u16; 4] = [92, 92, 63, 92];
+
     let absolute = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
     let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+    if wide.starts_with(&VERBATIM_PREFIX) {
+        return path;
+    }
     if wide.len() <= MAX_PATH_CHARS {
         return path;
     }
@@ -424,4 +433,35 @@ fn io_error(error: std::io::Error, entry: &str) -> ArchiveError {
 
 fn cancelled_error() -> ArchiveError {
     ArchiveError::new(ErrorKind::Cancelled, "cancelled")
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::allow_long_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn long_path_rename_target_is_verbatim() {
+        let target = format!(r"C:\work\{}\a (1).txt", "d".repeat(280));
+        let prefixed = allow_long_path(PathBuf::from(&target));
+        assert_eq!(prefixed.to_string_lossy(), format!(r"\\?\{target}"));
+    }
+
+    #[test]
+    fn long_path_helper_is_idempotent_for_verbatim_paths() {
+        let original = format!(r"\\?\C:\{}", "d".repeat(300));
+        let prefixed = allow_long_path(PathBuf::from(&original));
+        assert_eq!(prefixed.to_string_lossy(), original);
+    }
+
+    #[test]
+    fn long_path_helper_uses_unc_form() {
+        let rest = "d".repeat(300);
+        let original = format!(r"\\server\share\{rest}");
+        let prefixed = allow_long_path(PathBuf::from(&original));
+        assert_eq!(
+            prefixed.to_string_lossy(),
+            format!(r"\\?\UNC\server\share\{rest}")
+        );
+    }
 }
