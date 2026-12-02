@@ -12,6 +12,19 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "msi",
   "ps1",
   "vbs",
+  // Windows 还会通过这些类型的默认处理器执行脚本 / 控制面板 / 快捷方式。
+  "hta",
+  "lnk",
+  "js",
+  "jse",
+  "wsf",
+  "wsh",
+  "cpl",
+  "msc",
+  "pif",
+  "application",
+  "appref-ms",
+  "reg",
 ]);
 
 /** 取路径最后一段的文件名（归档路径固定使用 `/`，同时容忍 `\`）。 */

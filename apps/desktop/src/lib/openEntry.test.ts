@@ -2,26 +2,42 @@ import { describe, expect, it } from "vitest";
 
 import { isExecutableEntryPath } from "./openEntry";
 
+const EXECUTABLE_EXTENSIONS = [
+  "exe",
+  "bat",
+  "cmd",
+  "com",
+  "scr",
+  "msi",
+  "ps1",
+  "vbs",
+  "hta",
+  "lnk",
+  "js",
+  "jse",
+  "wsf",
+  "wsh",
+  "cpl",
+  "msc",
+  "pif",
+  "application",
+  "appref-ms",
+  "reg",
+] as const;
+
 describe("isExecutableEntryPath", () => {
-  it("recognises every executable extension", () => {
-    for (const extension of [
-      "exe",
-      "bat",
-      "cmd",
-      "com",
-      "scr",
-      "msi",
-      "ps1",
-      "vbs",
-    ]) {
+  it.each(EXECUTABLE_EXTENSIONS)(
+    "recognises .%s as executable",
+    (extension) => {
       expect(isExecutableEntryPath(`tools/setup.${extension}`)).toBe(true);
-    }
-  });
+    },
+  );
 
   it("is case-insensitive and uses the final extension", () => {
     expect(isExecutableEntryPath("SETUP.EXE")).toBe(true);
     expect(isExecutableEntryPath("scripts/Build.BaT")).toBe(true);
     expect(isExecutableEntryPath("archive/run.ps1")).toBe(true);
+    expect(isExecutableEntryPath("archive/SETUP.APPREF-MS")).toBe(true);
   });
 
   it("does not flag ordinary files or lookalike suffixes", () => {
