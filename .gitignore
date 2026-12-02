@@ -3,3 +3,4 @@ node_modules/
 apps/desktop/src-tauri/target
 .superpowers/
 *.log
+.worktrees/
