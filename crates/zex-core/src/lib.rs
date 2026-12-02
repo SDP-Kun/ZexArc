@@ -2,7 +2,9 @@ pub mod detect;
 pub mod encoding;
 pub mod entry;
 pub mod error;
+pub mod limits;
 pub mod path;
+pub mod progress;
 pub mod reader;
 
 pub use entry::Entry;

@@ -1,0 +1,118 @@
+//! 提取限额。
+
+use crate::error::{ArchiveError, ErrorKind};
+
+/// 解包过程中的资源限额。
+///
+/// 默认值面向普通归档：解压后总量 16 GiB、单条目压缩比 200、条目数 100 000。
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// 解压后累计字节数上限。
+    pub max_total_bytes: u64,
+    /// 单条目「解压大小 / 压缩大小」的上限。
+    pub max_ratio: f64,
+    /// 条目数量上限。
+    pub max_entries: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_total_bytes: 16 * 1024 * 1024 * 1024,
+            max_ratio: 200.0,
+            max_entries: 100_000,
+        }
+    }
+}
+
+impl Limits {
+    /// 校验下一个条目是否仍在限额内。
+    ///
+    /// `entries_so_far` 为已读条目数，`total_so_far` 为已累计的解压字节数，
+    /// `entry_size` 为本条目解压后的大小，`compressed` 为压缩后的大小（未知时
+    /// 为 `None`，此时跳过压缩比检查）。依次检查条目数、累计大小与压缩比，
+    /// 任一超限即返回 [`ErrorKind::LimitExceeded`]。
+    pub fn check_entry(
+        &self,
+        entries_so_far: usize,
+        total_so_far: u64,
+        entry_size: u64,
+        compressed: Option<u64>,
+    ) -> Result<(), ArchiveError> {
+        if entries_so_far >= self.max_entries {
+            return Err(ArchiveError::new(
+                ErrorKind::LimitExceeded,
+                format!("entries: {entries_so_far} >= {}", self.max_entries),
+            ));
+        }
+
+        let total_after = total_so_far.saturating_add(entry_size);
+        if total_after > self.max_total_bytes {
+            return Err(ArchiveError::new(
+                ErrorKind::LimitExceeded,
+                format!("total_bytes: {total_after} > {}", self.max_total_bytes),
+            ));
+        }
+
+        if let Some(compressed) = compressed.filter(|&bytes| bytes > 0) {
+            let ratio = entry_size as f64 / compressed as f64;
+            if ratio > self.max_ratio {
+                return Err(ArchiveError::new(
+                    ErrorKind::LimitExceeded,
+                    format!("ratio: {ratio} > {}", self.max_ratio),
+                ));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::progress::CancelToken;
+
+    #[test]
+    fn default_limits_accept_normal_archive() {
+        let l = Limits::default();
+        assert!(l.check_entry(10, 1_000_000, 500, Some(400)).is_ok());
+    }
+
+    #[test]
+    fn entry_count_limit_triggers() {
+        let l = Limits {
+            max_entries: 3,
+            ..Default::default()
+        };
+        let err = l.check_entry(3, 0, 1, None).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::LimitExceeded);
+    }
+
+    #[test]
+    fn total_size_limit_triggers() {
+        let l = Limits {
+            max_total_bytes: 100,
+            ..Default::default()
+        };
+        assert!(l.check_entry(0, 90, 20, None).is_err());
+    }
+
+    #[test]
+    fn ratio_limit_triggers() {
+        let l = Limits {
+            max_ratio: 10.0,
+            ..Default::default()
+        };
+        assert!(l.check_entry(0, 0, 1_000, Some(1)).is_err());
+    }
+
+    #[test]
+    fn cancel_token_is_sticky() {
+        let t = CancelToken::new();
+        assert!(t.check().is_ok());
+        t.cancel();
+        assert!(t.is_cancelled());
+        assert_eq!(t.check().unwrap_err().kind, ErrorKind::Cancelled);
+    }
+}
