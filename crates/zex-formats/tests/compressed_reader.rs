@@ -29,7 +29,7 @@ fn bzip2(data: &[u8]) -> Vec<u8> {
 }
 
 fn xz(data: &[u8]) -> Vec<u8> {
-    let mut encoder = xz::write::XzEncoder::new(Vec::new(), 6);
+    let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 6);
     encoder.write_all(data).unwrap();
     encoder.finish().unwrap()
 }
@@ -213,6 +213,20 @@ fn truncated_stream_reports_corrupt() {
 }
 
 #[test]
+fn truncated_tar_gz_reports_corrupt() {
+    let payload = vec![b'A'; 64 * 1024];
+    let tar = make_tar(&[("big.bin", payload.as_slice())]);
+    let mut bytes = gzip(&tar);
+    bytes.truncate(bytes.len() * 2 / 3);
+    let (_dir, path) = write_temp(&bytes, "cut.tar.gz");
+
+    match CompressedReader::open(&path) {
+        Ok(_) => panic!("truncated tar.gz unexpectedly opened"),
+        Err(error) => assert_eq!(error.kind, ErrorKind::Corrupt),
+    }
+}
+
+#[test]
 fn plain_file_is_unsupported() {
     let (_dir, path) = write_temp(b"not a compressed stream", "plain.txt");
 
@@ -225,7 +239,7 @@ fn plain_file_is_unsupported() {
 #[test]
 fn streams_from_external_implementations_decode() {
     // 以下字节分别由 Python 3.14 的 gzip / bz2 / lzma / compression.zstd
-    // 生成，用于验证纯 Rust 解码后端与成熟实现的互操作性。
+    // 生成，用于验证解码后端与成熟实现的互操作性。
     let cases: &[(&str, &[u8], &[u8])] = &[
         (
             "gzip.txt.gz",

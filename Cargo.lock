@@ -2178,16 +2178,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "libzstd-rs-sys"
-version = "0.0.1-prerelease.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3d32cb930247d5359c4229b1a4c9244536a5402c9e9ed86451803450a47b25c"
-dependencies = [
- "cc",
- "libc",
-]
-
-[[package]]
 name = "link-section"
 version = "0.19.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2227,6 +2217,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5baab2bbbd7d75a144d671e9ff79270e903957d92fb7386fd39034c709bd2661"
 dependencies = [
  "byteorder",
+]
+
+[[package]]
+name = "lzma-sys"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fda04ab3764e6cde78b9974eec4f779acaba7c4e84b36eca3cf77c581b85d27"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
 ]
 
 [[package]]
@@ -5160,23 +5161,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
-name = "xz"
-version = "0.4.6-rc.0"
+name = "xz2"
+version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7af8851c229f574c5e4f4e9b6d90ca06c43974a563f7f42de4b88d651bf8f19c"
+checksum = "388c44dc09d76f1536602ead6d325eb532f5c122f17782bd57fb47baeeb767e2"
 dependencies = [
- "xz-core",
-]
-
-[[package]]
-name = "xz-core"
-version = "0.1.0-rc.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef4d12cf9c122b2523cce22d6ab3083f4eb56d1221e5d30ddcc70fbaac553589"
-dependencies = [
- "libc",
- "memchr",
- "windows-sys 0.61.2",
+ "lzma-sys",
 ]
 
 [[package]]
@@ -5333,7 +5323,7 @@ dependencies = [
  "tempfile",
  "time",
  "unrar-rs",
- "xz",
+ "xz2",
  "zex-core",
  "zip",
  "zstd",
@@ -5415,6 +5405,5 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
 dependencies = [
  "cc",
- "libzstd-rs-sys",
  "pkg-config",
 ]

@@ -46,7 +46,7 @@ P0 只做读取与解压，创建压缩包从 P1 开始。
 - **Rust 1.92+**（stable；Tauri 2.13 要求该版本）
 - **Node.js 22+**（i18next 27 要求）
 - Windows 10 1809+ / Windows 11，以及 WebView2 Runtime（Windows 11 自带）
-- Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」（Tauri 在 Windows 上需要 MSVC 链接器）
+- Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」（Tauri 需要 MSVC 链接器；xz / zstd 等编解码库的 `-sys` 依赖也需要 C 工具链，Linux 上使用发行版的 GCC / Clang）
 - **不需要管理员权限**
 
 ### 开发

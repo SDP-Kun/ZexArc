@@ -6,13 +6,16 @@
 //! 文件名 stem 推导出的唯一条目。读取条目时重新打开并顺序扫描，符合这些格式
 //! 只能顺序解压的特性。
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use zex_core::detect::{detect, Format};
 use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
 use zex_core::{Entry, MtimeKind};
@@ -56,7 +59,7 @@ impl Codec {
             // 多成员解码器与常见 gzip / bzip2 工具产出的级联流兼容。
             Self::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
             Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(file)),
-            Self::Xz => Box::new(xz::read::XzDecoder::new_multi_decoder(file)),
+            Self::Xz => Box::new(xz2::read::XzDecoder::new_multi_decoder(file)),
             Self::Zstd => Box::new(zstd::stream::read::Decoder::new(file).map_err(decoder_error)?),
         })
     }
@@ -85,6 +88,15 @@ impl CompressedReader {
     /// [`ErrorKind::Corrupt`]，文件系统 I/O 错误视为 [`ErrorKind::Io`]，
     /// 非四种受支持算法的输入视为 [`ErrorKind::Unsupported`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+        Self::open_with_limits(path, &Limits::default())
+    }
+
+    /// 打开一个压缩容器，并在扫描 TAR 链时应用资源限额。
+    ///
+    /// 单文件模式不读取完整解压数据，因此限额只作用于 TAR 链的列表扫描。
+    /// 扫描读取的解压字节数或条目数超出 `limits` 时立即返回
+    /// [`ErrorKind::LimitExceeded`]。
+    pub(crate) fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
         let mut head = Vec::with_capacity(SNIFF_LEN);
         File::open(path)
             .map_err(io_error)?
@@ -108,7 +120,7 @@ impl CompressedReader {
             sniff.get(TAR_MAGIC_OFFSET..TAR_MAGIC_OFFSET + TAR_MAGIC.len()) == Some(TAR_MAGIC);
 
         if is_tar {
-            let (entries, encoding) = scan_tar(path, codec)?;
+            let (entries, encoding) = scan_tar(path, codec, limits)?;
             Ok(Self {
                 path: path.to_path_buf(),
                 codec,
@@ -207,7 +219,11 @@ impl ArchiveReader for CompressedReader {
 }
 
 /// 扫描压缩 TAR 链，缓存条目并探测内层文件名编码。
-fn scan_tar(path: &Path, codec: Codec) -> Result<(Vec<Entry>, Encoding), ArchiveError> {
+fn scan_tar(
+    path: &Path,
+    codec: Codec,
+    limits: &Limits,
+) -> Result<(Vec<Entry>, Encoding), ArchiveError> {
     /// 扫描阶段暂存的原始条目信息，等编码确定后再解码路径。
     struct RawEntry {
         path: Vec<u8>,
@@ -217,11 +233,22 @@ fn scan_tar(path: &Path, codec: Codec) -> Result<(Vec<Entry>, Encoding), Archive
     }
 
     let decoder = codec.decoder(path)?;
-    let mut archive = tar::Archive::new(decoder);
+    let exceeded = Rc::new(Cell::new(false));
+    let reader = LimitedReader::new(decoder, limits.max_total_bytes, Rc::clone(&exceeded));
+    let mut archive = tar::Archive::new(reader);
     let mut raw_entries = Vec::new();
     let mut names = Vec::new();
-    for entry in archive.entries().map_err(tar_error)? {
-        let entry = entry.map_err(tar_error)?;
+    for entry in archive
+        .entries()
+        .map_err(|error| scan_error(error, &exceeded))?
+    {
+        if raw_entries.len() >= limits.max_entries {
+            return Err(ArchiveError::new(
+                ErrorKind::LimitExceeded,
+                format!("entries: {} >= {}", raw_entries.len(), limits.max_entries),
+            ));
+        }
+        let entry = entry.map_err(|error| scan_error(error, &exceeded))?;
         let raw_path = entry.path_bytes().into_owned();
         let header = entry.header();
         names.push(raw_path.clone());
@@ -260,6 +287,67 @@ fn scan_tar(path: &Path, codec: Codec) -> Result<(Vec<Entry>, Encoding), Archive
         });
     }
     Ok((entries, encoding))
+}
+
+/// 带解压字节预算的流读取器。
+///
+/// 在发起会越过预算的读取之前返回错误；预算恰好用完时先探测一次 EOF，避免
+/// 把刚好等于上限的归档误判为超限。是否超限记录在共享标志中，供调用方把
+/// 底层 I/O 错误还原为 [`ErrorKind::LimitExceeded`]。
+struct LimitedReader<R> {
+    inner: R,
+    read: u64,
+    limit: u64,
+    exceeded: Rc<Cell<bool>>,
+}
+
+impl<R> LimitedReader<R> {
+    fn new(inner: R, limit: u64, exceeded: Rc<Cell<bool>>) -> Self {
+        Self {
+            inner,
+            read: 0,
+            limit,
+            exceeded,
+        }
+    }
+}
+
+impl<R: Read> Read for LimitedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let remaining = self.limit.saturating_sub(self.read);
+        if remaining == 0 {
+            let mut probe = [0u8; 1];
+            return match self.inner.read(&mut probe)? {
+                0 => Ok(0),
+                _ => {
+                    self.exceeded.set(true);
+                    Err(limit_read_error())
+                }
+            };
+        }
+        let want = remaining.min(buf.len() as u64) as usize;
+        let read = self.inner.read(&mut buf[..want])?;
+        self.read += read as u64;
+        Ok(read)
+    }
+}
+
+/// 计费读取器触发的错误；具体类别由 [`scan_error`] 还原。
+fn limit_read_error() -> io::Error {
+    io::Error::other("decompressed size limit exceeded")
+}
+
+/// 扫描 TAR 时的错误映射：计费读取器超限优先归类为
+/// [`ErrorKind::LimitExceeded`]，其余按 TAR / 解码错误处理。
+fn scan_error(error: io::Error, exceeded: &Rc<Cell<bool>>) -> ArchiveError {
+    if exceeded.get() {
+        ArchiveError::new(ErrorKind::LimitExceeded, "decompressed size limit exceeded")
+    } else {
+        tar_error(error)
+    }
 }
 
 /// 把 TAR 条目数据写入 `out`，并核对实际写出的字节数。
@@ -369,4 +457,66 @@ fn decoder_error(error: std::io::Error) -> ArchiveError {
 /// [`ErrorKind::Corrupt`]，其余保留为 [`ErrorKind::Io`]。
 fn tar_error(error: std::io::Error) -> ArchiveError {
     decoder_error(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn write_temp(bytes: &[u8], name: &str) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn make_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        for &(name, data) in entries {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, data).unwrap();
+        }
+        builder.into_inner().unwrap()
+    }
+
+    #[test]
+    fn tar_gz_scan_respects_total_byte_limit() {
+        let payload = vec![b'A'; 1024 * 1024];
+        let tar = make_tar(&[("big.bin", payload.as_slice())]);
+        let (_dir, path) = write_temp(&gzip(&tar), "bomb.tar.gz");
+
+        let limits = Limits {
+            max_total_bytes: 4096,
+            ..Limits::default()
+        };
+        match CompressedReader::open_with_limits(&path, &limits) {
+            Ok(_) => panic!("tar.gz scan exceeded the byte budget but still opened"),
+            Err(error) => assert_eq!(error.kind, ErrorKind::LimitExceeded),
+        }
+    }
+
+    #[test]
+    fn tar_gz_scan_respects_entry_count_limit() {
+        let tar = make_tar(&[("a.txt", b"a"), ("b.txt", b"b")]);
+        let (_dir, path) = write_temp(&gzip(&tar), "many.tar.gz");
+
+        let limits = Limits {
+            max_entries: 1,
+            ..Limits::default()
+        };
+        match CompressedReader::open_with_limits(&path, &limits) {
+            Ok(_) => panic!("tar.gz scan exceeded the entry budget but still opened"),
+            Err(error) => assert_eq!(error.kind, ErrorKind::LimitExceeded),
+        }
+    }
 }

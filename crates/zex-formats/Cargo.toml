@@ -12,10 +12,10 @@ tar.workspace = true
 time.workspace = true
 flate2 = "1"
 bzip2 = "0.6"
-# xz2 的 lzma-sys 需要 C 工具链；改用 API 兼容的纯 Rust 实现。
-xz = "0.4.6-rc.0"
-# `rust-backend` 使用纯 Rust 的 libzstd-rs-sys，避免 C 构建依赖。
-zstd = { version = "0.14", default-features = false, features = ["rust-backend"] }
+# 精确锁定成熟 C 后端（liblzma / 官方 zstd），避免 RC 或实验性纯 Rust
+# 实现进入发布默认；两者都需要 C 工具链。
+xz2 = "=0.1.7"
+zstd = "=0.14.5"
 # 纯 Rust 的 7z 实现；关闭默认的压缩器特性，读取侧只需要解压。
 sevenz-rust = { version = "0.6.1", default-features = false }
 # UnRAR 引擎的 Rust 移植，只读；默认的 aws-lc 加密后端需要 C 工具链，
