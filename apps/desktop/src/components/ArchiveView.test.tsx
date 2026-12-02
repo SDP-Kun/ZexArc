@@ -53,6 +53,7 @@ function Harness({ initialMode = "tree" }: { initialMode?: ViewMode }) {
         viewMode={mode}
         currentDir={dir}
         onNavigate={setDir}
+        onOpenEntry={() => undefined}
         onExtractEntry={() => undefined}
       />
     </>

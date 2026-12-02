@@ -599,6 +599,10 @@
   color: var(--zx-text);
 }
 
+.zx-dialog--wide {
+  width: min(520px, 100%);
+}
+
 .zx-dialog__header {
   min-width: 0;
 }
@@ -669,6 +673,38 @@
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.zx-dialog__label {
+  margin: 16px 0 4px;
+  color: var(--zx-text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.zx-dialog__path {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--zx-border);
+  border-radius: 6px;
+  background: var(--zx-bg);
+  font-family: "Cascadia Mono", "Consolas", monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.zx-dialog__warning {
+  margin: 12px 0 0;
+  color: var(--zx-danger);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.zx-dialog__actions--stacked {
+  flex-wrap: wrap;
+  justify-content: flex-start;
 }
 
 .zx-dialog__actions {

@@ -1,7 +1,8 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { ArchiveView } from "./components/ArchiveView";
 import { EmptyState } from "./components/EmptyState";
+import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
@@ -9,10 +10,15 @@ import { useT } from "./i18n";
 import {
   firstSupportedArchivePath,
   onDragDrop,
+  openEntry,
+  openEntryIn,
+  openPath,
   pickArchive,
   pickDirectory,
+  toArchiveErrorDto,
 } from "./lib/commands";
-import type { Entry } from "./lib/types";
+import { isExecutableEntryPath } from "./lib/openEntry";
+import type { ArchiveErrorDto, Entry } from "./lib/types";
 import { useArchiveStore } from "./store/useArchiveStore";
 import "./styles/app.css";
 
@@ -44,6 +50,12 @@ export default function App() {
   const extractSelected = useArchiveStore((state) => state.extractSelected);
   const setViewMode = useArchiveStore((state) => state.setViewMode);
   const setCurrentDir = useArchiveStore((state) => state.setCurrentDir);
+
+  /** 等待用户确认的可执行条目；`null` 表示没有待确认的条目。 */
+  const [pendingExecutable, setPendingExecutable] = useState<{
+    entry: Entry;
+    error: ArchiveErrorDto | null;
+  } | null>(null);
 
   const hasArchive = status === "ready" || status === "extracting";
   const busy = status === "loading" || status === "extracting";
@@ -121,6 +133,71 @@ export default function App() {
     }
   };
 
+  /** 解压到缓存临时目录并用系统默认程序打开。 */
+  const runInTemp = async () => {
+    if (archivePath === null || pendingExecutable === null) {
+      return;
+    }
+
+    try {
+      await openEntry(archivePath, pendingExecutable.entry.path);
+      setPendingExecutable(null);
+    } catch (openError) {
+      setPendingExecutable((current) =>
+        current === null
+          ? null
+          : { ...current, error: toArchiveErrorDto(openError) },
+      );
+    }
+  };
+
+  /** 选择目录、解压到该目录，再打开落盘文件。 */
+  const runInFolder = async () => {
+    if (archivePath === null || pendingExecutable === null) {
+      return;
+    }
+
+    try {
+      const dest = await pickDirectory(t("progress.chooseDestination"));
+      if (dest === null) {
+        return;
+      }
+      const path = await openEntryIn(
+        archivePath,
+        pendingExecutable.entry.path,
+        dest,
+      );
+      await openPath(path);
+      setPendingExecutable(null);
+    } catch (openError) {
+      setPendingExecutable((current) =>
+        current === null
+          ? null
+          : { ...current, error: toArchiveErrorDto(openError) },
+      );
+    }
+  };
+
+  const handleOpenEntry = (entry: Entry) => {
+    if (!hasArchive || busy || archivePath === null) {
+      return;
+    }
+
+    if (isExecutableEntryPath(entry.path)) {
+      setPendingExecutable({ entry, error: null });
+      return;
+    }
+
+    void openEntry(archivePath, entry.path).catch((openError: unknown) => {
+      // 普通文件没有确认框可承载错误；保底只写日志，避免静默吞掉。
+      console.error(
+        "zex-arch: failed to open entry",
+        entry.path,
+        toArchiveErrorDto(openError),
+      );
+    });
+  };
+
   return (
     <div className="app-shell zx-app">
       <Toolbar
@@ -139,6 +216,7 @@ export default function App() {
             viewMode={viewMode}
             currentDir={currentDir}
             onNavigate={setCurrentDir}
+            onOpenEntry={handleOpenEntry}
             onExtractEntry={(entry) => void handleExtractEntry(entry)}
           />
         ) : (
@@ -150,6 +228,15 @@ export default function App() {
       </main>
       <StatusBar entries={entries} />
       <ProgressDialog />
+      {pendingExecutable !== null && (
+        <OpenExecutableDialog
+          entryPath={pendingExecutable.entry.path}
+          error={pendingExecutable.error}
+          onRunInTemp={() => void runInTemp()}
+          onRunInFolder={() => void runInFolder()}
+          onCancel={() => setPendingExecutable(null)}
+        />
+      )}
     </div>
   );
 }

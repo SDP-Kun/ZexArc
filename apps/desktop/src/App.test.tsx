@@ -1,0 +1,204 @@
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Entry } from "./lib/types";
+
+const mocks = vi.hoisted(() => ({
+  openEntry: vi.fn(),
+  openEntryIn: vi.fn(),
+  openPath: vi.fn(),
+  pickDirectory: vi.fn(),
+  pickArchive: vi.fn(),
+  listEntries: vi.fn(),
+  extractArchive: vi.fn(),
+  cancelExtract: vi.fn(),
+  onExtractProgress: vi.fn(),
+  onDragDrop: vi.fn(),
+}));
+
+vi.mock("./lib/commands", () => ({
+  ...mocks,
+  firstSupportedArchivePath: () => null,
+  toArchiveErrorDto: (error: unknown) => {
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "kind" in error &&
+      typeof error.kind === "string"
+    ) {
+      return {
+        kind: error.kind,
+        entry: "entry" in error && typeof error.entry === "string" ? error.entry : null,
+      };
+    }
+    return { kind: "Io", entry: null };
+  },
+}));
+
+import App from "./App";
+import i18n from "./i18n";
+import { useArchiveStore } from "./store/useArchiveStore";
+import { ThemeProvider } from "./theme/ThemeProvider";
+
+const ARCHIVE = "C:\\archives\\sample.zip";
+
+const originalClientHeight = Object.getOwnPropertyDescriptor(
+  Element.prototype,
+  "clientHeight",
+);
+
+const TEXT_FILE: Entry = {
+  path: "readme.txt",
+  size: 10,
+  compressed: 5,
+  mtime: null,
+  mtime_kind: "unix",
+  is_dir: false,
+  encrypted: false,
+};
+
+const EXECUTABLE: Entry = {
+  path: "setup.BAT",
+  size: 20,
+  compressed: 10,
+  mtime: null,
+  mtime_kind: "unix",
+  is_dir: false,
+  encrypted: false,
+};
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  Object.defineProperty(Element.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 640,
+  });
+  mocks.onDragDrop.mockResolvedValue(() => undefined);
+  mocks.pickDirectory.mockResolvedValue("D:\\output");
+  mocks.openEntry.mockResolvedValue(undefined);
+  mocks.openPath.mockResolvedValue(undefined);
+  mocks.openEntryIn.mockResolvedValue("D:\\output\\tools\\setup.BAT");
+  await i18n.changeLanguage("en");
+  useArchiveStore.setState({
+    entries: [TEXT_FILE, EXECUTABLE],
+    status: "ready",
+    error: null,
+    archivePath: ARCHIVE,
+    format: "zip",
+    progress: null,
+    task: null,
+    viewMode: "tree",
+    currentDir: "",
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  if (originalClientHeight !== undefined) {
+    Object.defineProperty(
+      Element.prototype,
+      "clientHeight",
+      originalClientHeight,
+    );
+  }
+});
+
+describe("open entry", () => {
+  it("opens a plain file on double click without confirmation", async () => {
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("readme.txt"));
+
+    await waitFor(() => {
+      expect(mocks.openEntry).toHaveBeenCalledWith(ARCHIVE, "readme.txt");
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("asks before running an executable and cancels without commands", async () => {
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.contextMenu(await screen.findByText("setup.BAT"), {
+      clientX: 20,
+      clientY: 20,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("setup.BAT")).toBeInTheDocument();
+    expect(mocks.openEntry).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.openEntry).not.toHaveBeenCalled();
+    expect(mocks.openEntryIn).not.toHaveBeenCalled();
+    expect(mocks.openPath).not.toHaveBeenCalled();
+  });
+
+  it("extracts to the temporary folder and runs after confirmation", async () => {
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Extract to a temporary folder and run",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mocks.openEntry).toHaveBeenCalledWith(ARCHIVE, "setup.BAT");
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("extracts to the chosen folder, then opens the extracted path", async () => {
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Extract to a folder and run" }),
+    );
+
+    await waitFor(() => {
+      expect(mocks.pickDirectory).toHaveBeenCalled();
+      expect(mocks.openEntryIn).toHaveBeenCalledWith(
+        ARCHIVE,
+        "setup.BAT",
+        "D:\\output",
+      );
+      expect(mocks.openPath).toHaveBeenCalledWith(
+        "D:\\output\\tools\\setup.BAT",
+      );
+    });
+  });
+
+  it("keeps the dialog open and reports the error when opening fails", async () => {
+    mocks.openEntry.mockRejectedValueOnce({ kind: "Io", entry: null });
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Extract to a temporary folder and run",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "File read or write failed",
+      );
+    });
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});

@@ -13,6 +13,7 @@ interface ArchiveViewProps {
   viewMode: ViewMode;
   currentDir: string;
   onNavigate: (path: string) => void;
+  onOpenEntry: (entry: Entry) => void;
   onExtractEntry: (entry: Entry) => void;
 }
 
@@ -39,6 +40,7 @@ export function ArchiveView({
   viewMode,
   currentDir,
   onNavigate,
+  onOpenEntry,
   onExtractEntry,
 }: ArchiveViewProps) {
   const root = useMemo(() => buildTree(entries), [entries]);
@@ -59,7 +61,11 @@ export function ArchiveView({
           onSelect={onNavigate}
         />
         <div className="zx-archive__pane">
-          <FileTable entries={rows} onExtractEntry={onExtractEntry} />
+          <FileTable
+            entries={rows}
+            onOpenEntry={onOpenEntry}
+            onExtractEntry={onExtractEntry}
+          />
         </div>
       </div>
     );
@@ -76,6 +82,7 @@ export function ArchiveView({
         <FileTable
           entries={rows}
           onOpenDir={onNavigate}
+          onOpenEntry={onOpenEntry}
           onExtractEntry={onExtractEntry}
         />
       </div>

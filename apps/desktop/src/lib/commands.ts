@@ -162,6 +162,40 @@ export async function openFolder(path: string): Promise<void> {
   }
 }
 
+/** 解压归档内单个条目到缓存临时目录，并用系统默认程序打开。 */
+export async function openEntry(
+  archive: string,
+  entry: string,
+): Promise<void> {
+  try {
+    await invoke("open_entry", { archive, entry });
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
+/** 解压单个条目到 `dest`，返回落盘路径；调用方随后可用 `openPath` 打开。 */
+export async function openEntryIn(
+  archive: string,
+  entry: string,
+  dest: string,
+): Promise<string> {
+  try {
+    return await invoke<string>("open_entry_in", { archive, entry, dest });
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
+/** 用系统默认程序打开一个已存在的绝对路径文件。 */
+export async function openPath(path: string): Promise<void> {
+  try {
+    await invoke("open_path", { path });
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
 /** 路径是否属于 P0 可直接打开的归档（大小写不敏感）。 */
 export function isSupportedArchivePath(path: string): boolean {
   const lower = path.toLowerCase();

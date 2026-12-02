@@ -99,6 +99,73 @@ it("renders a bounded DOM window for 100k entries", async () => {
   );
 });
 
+describe("open entry", () => {
+  it("opens a file from the context menu", async () => {
+    mockViewportHeight();
+    const onOpenEntry = vi.fn();
+
+    render(<FileTable entries={MENU_ENTRIES} onOpenEntry={onOpenEntry} />);
+
+    fireEvent.contextMenu(await screen.findByText("alpha.txt"), {
+      clientX: 10,
+      clientY: 10,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Open" }));
+
+    expect(onOpenEntry).toHaveBeenCalledWith(MENU_ENTRIES[0]);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("opens a file on double click", async () => {
+    mockViewportHeight();
+    const onOpenEntry = vi.fn();
+    const onOpenDir = vi.fn();
+
+    render(
+      <FileTable
+        entries={MENU_ENTRIES}
+        onOpenEntry={onOpenEntry}
+        onOpenDir={onOpenDir}
+      />,
+    );
+
+    fireEvent.doubleClick(await screen.findByText("alpha.txt"));
+    expect(onOpenEntry).toHaveBeenCalledWith(MENU_ENTRIES[0]);
+    expect(onOpenDir).not.toHaveBeenCalled();
+  });
+
+  it("navigates a directory on double click instead of opening it", async () => {
+    mockViewportHeight();
+    const onOpenEntry = vi.fn();
+    const onOpenDir = vi.fn();
+
+    render(
+      <FileTable
+        entries={MENU_ENTRIES}
+        onOpenEntry={onOpenEntry}
+        onOpenDir={onOpenDir}
+      />,
+    );
+
+    fireEvent.doubleClick(await screen.findByText("folder/"));
+    expect(onOpenDir).toHaveBeenCalledWith("folder");
+    expect(onOpenEntry).not.toHaveBeenCalled();
+  });
+
+  it("does not offer Open for a directory row", async () => {
+    mockViewportHeight();
+
+    render(<FileTable entries={MENU_ENTRIES} />);
+
+    fireEvent.contextMenu(await screen.findByText("folder/"), {
+      clientX: 10,
+      clientY: 10,
+    });
+
+    expect(screen.queryByRole("menuitem", { name: "Open" })).toBeNull();
+  });
+});
+
 describe("context menu", () => {
   it("opens at the cursor for a file and extracts that entry", async () => {
     mockViewportHeight();

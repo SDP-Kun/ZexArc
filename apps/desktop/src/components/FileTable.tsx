@@ -114,11 +114,14 @@ function LockIcon() {
 export function FileTable({
   entries,
   onOpenDir,
+  onOpenEntry,
   onExtractEntry,
 }: {
   entries: Entry[];
   /** 双击目录行时调用；未提供时忽略双击（树形视图不导航）。 */
   onOpenDir?: (path: string) => void;
+  /** 双击文件行或右键菜单选择「打开」时调用。 */
+  onOpenEntry?: (entry: Entry) => void;
   /** 右键菜单选择解压时调用；参数是光标下的条目。 */
   onExtractEntry?: (entry: Entry) => void;
 }) {
@@ -211,6 +214,8 @@ export function FileTable({
                 onDoubleClick={() => {
                   if (entry.is_dir) {
                     onOpenDir?.(entry.path);
+                  } else {
+                    onOpenEntry?.(entry);
                   }
                 }}
                 onContextMenu={(event) => {
@@ -288,6 +293,18 @@ export function FileTable({
           y={menu.y}
           ariaLabel={t("menu.label")}
           items={[
+            ...(menu.entry.is_dir
+              ? []
+              : [
+                  {
+                    label: t("menu.open"),
+                    onSelect: () => {
+                      const entry = menu.entry;
+                      setMenu(null);
+                      onOpenEntry?.(entry);
+                    },
+                  },
+                ]),
             {
               label: menu.entry.is_dir
                 ? t("menu.extractFolder")

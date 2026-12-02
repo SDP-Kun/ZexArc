@@ -4,15 +4,17 @@
 //! 仅写入 stderr 供日志排查，不进入前端。
 
 use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::extract::{extract, ConflictPolicy, ExtractOptions, ExtractReport};
 use zex_core::limits::Limits;
+use zex_core::path::ArcPath;
 use zex_core::progress::{CancelToken, ProgressSink};
 use zex_core::Entry;
 
@@ -186,18 +188,114 @@ pub fn open_folder(path: String) -> Result<(), ArchiveErrorDto> {
         });
     }
 
-    open_in_file_manager(dir).map_err(|error| {
+    open_with_default_app(dir).map_err(|error| {
         eprintln!("zex-arch: failed to open folder {path}: {error}");
-        ArchiveErrorDto {
-            kind: "Io".to_owned(),
-            entry: None,
-        }
+        io_error_dto(None)
     })
 }
 
-/// 调用各平台默认的文件管理器。
+/// 解压单条到应用缓存下的唯一临时目录，再用系统默认程序打开。
+///
+/// 目标目录形如 `<app_cache_dir>/open/<时间戳>-<pid>-<计数器>/`；每次调用都
+/// 使用新目录，互不覆盖。缓存目录只在启动时清理超过 24 小时的旧目录。
+#[tauri::command]
+pub async fn open_entry(
+    app: AppHandle,
+    archive: String,
+    entry: String,
+) -> Result<(), ArchiveErrorDto> {
+    let cache = app.path().app_cache_dir().map_err(|error| {
+        eprintln!("zex-arch: failed to resolve cache dir: {error}");
+        io_error_dto(None)
+    })?;
+    let dest = unique_open_dir(&cache.join(OPEN_DIR));
+
+    let extracted = tauri::async_runtime::spawn_blocking(move || {
+        extract_entry_to(Path::new(&archive), &entry, &dest)
+    })
+    .await;
+    let path = match extracted {
+        Ok(result) => result.map_err(ArchiveErrorDto::from)?,
+        Err(error) => {
+            eprintln!("zex-arch: open entry task failed: {error}");
+            return Err(io_error_dto(None));
+        }
+    };
+
+    open_existing_file(&path)
+}
+
+/// 解压单条到用户指定目录，返回落盘路径；打开动作由前端调用 `open_path`。
+#[tauri::command]
+pub async fn open_entry_in(
+    archive: String,
+    entry: String,
+    dest: String,
+) -> Result<String, ArchiveErrorDto> {
+    let dest_path = PathBuf::from(&dest);
+    if !dest_path.is_absolute() {
+        return Err(ArchiveErrorDto {
+            kind: "Io".to_owned(),
+            entry: Some(dest),
+        });
+    }
+
+    let extracted = tauri::async_runtime::spawn_blocking(move || {
+        extract_entry_to(Path::new(&archive), &entry, &dest_path)
+    })
+    .await;
+    let path = match extracted {
+        Ok(result) => result.map_err(ArchiveErrorDto::from)?,
+        Err(error) => {
+            eprintln!("zex-arch: open entry task failed: {error}");
+            return Err(io_error_dto(None));
+        }
+    };
+
+    Ok(path.display().to_string())
+}
+
+/// 用系统默认程序打开一个已存在的文件；只接受绝对路径。
+#[tauri::command]
+pub fn open_path(path: String) -> Result<(), ArchiveErrorDto> {
+    let resolved = resolve_openable(&path)?;
+    open_existing_file(&resolved)
+}
+
+/// 校验并返回可交给系统打开的文件路径。
+///
+/// 与 [`open_path`] 分离，避免在测试里真的启动外部程序；相对路径与目录
+/// 都按 `Io` 拒绝，前端只需展示 `errors.Io`。
+fn resolve_openable(path: &str) -> Result<PathBuf, ArchiveErrorDto> {
+    let candidate = Path::new(path);
+    if !candidate.is_absolute() || !candidate.is_file() {
+        return Err(ArchiveErrorDto {
+            kind: "Io".to_owned(),
+            entry: Some(path.to_owned()),
+        });
+    }
+    Ok(candidate.to_path_buf())
+}
+
+/// 调用系统默认程序；路径始终作为单独参数传递，不拼接 shell 字符串。
+fn open_existing_file(path: &Path) -> Result<(), ArchiveErrorDto> {
+    open_with_default_app(path).map_err(|error| {
+        eprintln!("zex-arch: failed to open {}: {error}", path.display());
+        io_error_dto(None)
+    })
+}
+
+fn io_error_dto(entry: Option<String>) -> ArchiveErrorDto {
+    ArchiveErrorDto {
+        kind: "Io".to_owned(),
+        entry,
+    }
+}
+
+/// 调用各平台默认的文件管理器 / 文件关联程序。
 #[cfg(target_os = "windows")]
-fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+fn open_with_default_app(path: &Path) -> std::io::Result<()> {
+    // explorer 对目录打开资源管理器，对文件使用默认关联程序；参数不经过 shell。
     std::process::Command::new("explorer")
         .arg(path)
         .spawn()
@@ -205,7 +303,7 @@ fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+fn open_with_default_app(path: &Path) -> std::io::Result<()> {
     std::process::Command::new("open")
         .arg(path)
         .spawn()
@@ -213,7 +311,7 @@ fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+fn open_with_default_app(path: &Path) -> std::io::Result<()> {
     std::process::Command::new("xdg-open")
         .arg(path)
         .spawn()
@@ -229,19 +327,110 @@ fn run_extract(
 ) -> Result<ExtractReport, ArchiveError> {
     let listing = service::list(path)?;
     let entries = filter_entries(listing.entries, request.entries.as_deref())?;
-    let mut reader = service::open_reader(path)?;
     let total = entries.iter().map(|entry| entry.size).sum::<u64>();
     let progress = ProgressReporter::new(app.clone(), total);
     progress.emit(true);
 
+    extract_entries(
+        path,
+        entries,
+        Path::new(&request.dest),
+        request.conflict.into(),
+        &progress,
+        cancel,
+    )
+}
+
+/// 解压单条到 `dest`，返回预计的落盘路径。
+///
+/// 复用 [`service::list`] 过滤清单与 [`zex_core::extract::extract`] 写入管线，
+/// 因此临时目录与常规解压共享同一套路径校验、限额与回滚逻辑。
+fn extract_entry_to(archive: &Path, entry: &str, dest: &Path) -> Result<PathBuf, ArchiveError> {
+    let arc_path = ArcPath::parse(entry)
+        .map_err(|_| ArchiveError::new(ErrorKind::UnsafePath, "unsafe entry path"))?;
+    let selection = [entry.to_owned()];
+    let listing = service::list(archive)?;
+    let entries = filter_entries(listing.entries, Some(&selection))?;
+
+    extract_entries(
+        archive,
+        entries,
+        dest,
+        ConflictPolicy::Overwrite,
+        &zex_core::progress::NoopProgress,
+        &CancelToken::new(),
+    )?;
+
+    Ok(arc_path.to_native(dest))
+}
+
+/// 打开归档读取器并跑一次解压；全量与单条解压共用。
+fn extract_entries(
+    path: &Path,
+    entries: Vec<Entry>,
+    dest: &Path,
+    conflict: ConflictPolicy,
+    progress: &dyn ProgressSink,
+    cancel: &CancelToken,
+) -> Result<ExtractReport, ArchiveError> {
+    let mut reader = service::open_reader(path)?;
     let options = ExtractOptions {
-        dest: PathBuf::from(&request.dest),
-        conflict: request.conflict.into(),
+        dest: dest.to_path_buf(),
+        conflict,
         limits: Limits::default(),
         preserve_mtime: false,
     };
 
-    extract(reader.as_mut(), &entries, &options, &progress, cancel)
+    extract(reader.as_mut(), &entries, &options, progress, cancel)
+}
+
+/// 应用缓存中的临时打开目录名。
+const OPEN_DIR: &str = "open";
+
+/// 启动清理的保留时长。
+const OPEN_DIR_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// 临时打开目录的进程内计数器，避免同一纳秒内的两次调用重名。
+static OPEN_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// 生成 `<base>/<时间戳>-<pid>-<计数器>`；不创建目录。
+fn unique_open_dir(base: &Path) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    let counter = OPEN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+    base.join(format!("{nanos}-{}-{counter}", std::process::id()))
+}
+
+/// 尽力删除超过 `max_age` 的临时打开目录；文件占用等错误直接忽略。
+pub fn cleanup_old_open_dirs(base: &Path) {
+    cleanup_open_dirs_older_than(base, OPEN_DIR_MAX_AGE);
+}
+
+fn cleanup_open_dirs_older_than(base: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    let now = SystemTime::now();
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if is_stale(modified, now, max_age) {
+            let _ = fs::remove_dir_all(path);
+        }
+    }
+}
+
+/// `modified` 是否已超过 `max_age`；“未来”时间按新鲜处理，绝不删除。
+fn is_stale(modified: SystemTime, now: SystemTime, max_age: Duration) -> bool {
+    now.duration_since(modified).is_ok_and(|age| age >= max_age)
 }
 
 /// 按请求的条目列表过滤归档清单。
@@ -489,5 +678,130 @@ mod tests {
 
         assert_eq!(error.kind, "Io");
         assert_eq!(error.entry.as_deref(), Some(missing.as_str()));
+    }
+
+    /// 生成含两个文件的 ZIP，用于单条解压测试。
+    fn write_two_file_zip(path: &Path) {
+        use std::io::Write;
+
+        let file = std::fs::File::create(path).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+
+        zip.start_file("wanted.txt", options).unwrap();
+        zip.write_all(b"wanted").unwrap();
+        zip.start_file("nested/other.txt", options).unwrap();
+        zip.write_all(b"other").unwrap();
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn unique_open_dirs_do_not_collide() {
+        let root = tempfile::tempdir().unwrap();
+
+        let first = unique_open_dir(root.path());
+        let second = unique_open_dir(root.path());
+
+        assert_ne!(first, second);
+        assert_eq!(first.parent(), Some(root.path()));
+        assert_eq!(second.parent(), Some(root.path()));
+        assert!(first
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.contains('-')));
+    }
+
+    #[test]
+    fn openable_path_rejects_missing_and_relative_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing.txt").display().to_string();
+
+        let missing_error = resolve_openable(&missing).unwrap_err();
+        assert_eq!(missing_error.kind, "Io");
+        assert_eq!(missing_error.entry.as_deref(), Some(missing.as_str()));
+
+        let relative_error = resolve_openable("notes.txt").unwrap_err();
+        assert_eq!(relative_error.kind, "Io");
+        assert_eq!(relative_error.entry.as_deref(), Some("notes.txt"));
+    }
+
+    #[test]
+    fn openable_path_accepts_an_existing_absolute_file() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("notes.txt");
+        fs::write(&file, b"hello").unwrap();
+
+        let resolved = resolve_openable(&file.display().to_string()).unwrap();
+
+        assert_eq!(resolved, file);
+    }
+
+    #[test]
+    fn extract_entry_writes_only_the_requested_file() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("sample.zip");
+        write_two_file_zip(&archive);
+        let dest = unique_open_dir(&root.path().join("open"));
+
+        let extracted = extract_entry_to(&archive, "wanted.txt", &dest).unwrap();
+
+        assert_eq!(extracted, dest.join("wanted.txt"));
+        assert_eq!(fs::read_to_string(&extracted).unwrap(), "wanted");
+        assert!(!dest.join("nested/other.txt").exists());
+    }
+
+    #[test]
+    fn extract_entry_rejects_unsafe_archive_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("sample.zip");
+        write_two_file_zip(&archive);
+        let dest = unique_open_dir(&root.path().join("open"));
+
+        let error = extract_entry_to(&archive, "../escape.txt", &dest).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::UnsafePath);
+        assert!(!root.path().join("escape.txt").exists());
+    }
+
+    #[test]
+    fn old_open_dirs_are_removed_and_recent_ones_are_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let recent = root.path().join("recent");
+        fs::create_dir(&recent).unwrap();
+
+        cleanup_open_dirs_older_than(root.path(), Duration::from_secs(24 * 60 * 60));
+        assert!(recent.exists());
+
+        cleanup_open_dirs_older_than(root.path(), Duration::ZERO);
+        assert!(!recent.exists());
+    }
+
+    #[test]
+    fn only_directories_past_the_age_threshold_are_stale() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let old = now - Duration::from_secs(90_000);
+        let fresh = now - Duration::from_secs(60);
+
+        assert!(is_stale(old, now, Duration::from_secs(86_400)));
+        assert!(!is_stale(fresh, now, Duration::from_secs(86_400)));
+        // 时钟回拨产生的“未来”时间不能删除。
+        assert!(!is_stale(
+            now + Duration::from_secs(60),
+            now,
+            Duration::from_secs(86_400)
+        ));
+    }
+
+    #[test]
+    fn open_dirs_use_the_timestamp_counter_scheme() {
+        let name = unique_open_dir(Path::new("C:\\cache\\open"))
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let (stamp, rest) = name.split_once('-').unwrap();
+
+        assert!(stamp.parse::<u128>().is_ok());
+        assert!(!rest.is_empty());
     }
 }
