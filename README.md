@@ -26,7 +26,7 @@ P0 基础阶段已完成：可以打开 ZIP / TAR、浏览包内文件、解压�
 |---|---|---|---|---|
 | ZIP（`.zip`） | ✅ | — | P0 | 常规 ZIP；加密 ZIP 尚未支持 |
 | TAR（`.tar`） | ✅ | — | P0 | 纯 TAR；`.tar.gz` 等压缩容器在 P1 |
-| RAR / RAR5 | 只读（规划） | 永不支持 | P1 | 见下方「为什么 RAR 只能读」 |
+| RAR / RAR5 | 只读 | 永不支持 | P1 | 见下方「为什么 RAR 只能读」 |
 | 7z、gz、xz、zst、bz2、ISO、CAB、LZH、cpio、ar | 规划 | 部分规划 | P1–1.x | 冷门只读格式按需启用 |
 
 P0 只做读取与解压，创建压缩包从 P1 开始。
@@ -37,13 +37,13 @@ P0 只做读取与解压，创建压缩包从 P1 开始。
 - 唯一可用的实现来自 RARLAB 的 UnRAR 源码，其许可允许解压，但**明确禁止**用它开发 RAR 兼容的压缩器。
 - 因此 ZexArch **只读取 RAR，永远不会创建 RAR 文件**；「压缩为 RAR」不会出现在界面里。
 
-计划用于 RAR 只读支持的 [`unrar-rs`](https://crates.io/crates/unrar-rs) 采用 **Apache-2.0 + UnRAR 限制条款**。该限制同样要求不得用于开发 RAR 兼容压缩器；本项目只把它用于读取 / 解压，不包含任何 RAR 压缩代码，因此合规。
+RAR 只读支持使用 [`unrar-rs`](https://crates.io/crates/unrar-rs)，采用 **Apache-2.0 + UnRAR 限制条款**。该限制要求不得用于开发 RAR 兼容压缩器；本项目只把它用于读取 / 解压，不包含任何 RAR 压缩代码。完整许可文本与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
 
 ## 构建
 
 ### 环境要求
 
-- **Rust 1.92+**（stable；Tauri 2.13 要求该版本）
+- **Rust 1.100.1+**（stable；`unrar-rs 0.16.10` 的最低支持版本）
 - **Node.js 22+**（i18next 27 要求）
 - Windows 10 1809+ / Windows 11，以及 WebView2 Runtime（Windows 11 自带）
 - Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」（Tauri 需要 MSVC 链接器；xz / zstd 等编解码库的 `-sys` 依赖也需要 C 工具链，Linux 上使用发行版的 GCC / Clang）
@@ -105,4 +105,4 @@ CI 定义在 `.github/workflows/ci.yml`：
 
 本项目以 **MIT OR Apache-2.0** 双许可发布，可任选其一。全文见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
 
-第三方依赖的许可见 `Cargo.lock` 与 `apps/desktop/package-lock.json`。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。
+第三方依赖的许可与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。

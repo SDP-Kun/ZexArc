@@ -29,6 +29,18 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  msrv:
+    name: MSRV (Windows, 1.100.1)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.1
+
+      - run: cargo check --workspace
+
   # Core crates must stay platform-agnostic; the Tauri shell is Windows-only in P0
   # and needs WebView2/MSVC, so it is only built by the rust-windows job.
   rust-linux:

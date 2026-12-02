@@ -5,7 +5,7 @@ members = ["crates/zex-core", "crates/zex-formats", "tools/icon-gen", "apps/desk
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.92"
+rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]

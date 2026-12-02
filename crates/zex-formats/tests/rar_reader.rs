@@ -27,6 +27,13 @@ fn lists_rar_entries_with_chinese_name() {
     // 归档里还有一个 WinRAR 写入的显式 `nested` 目录条目。
     assert_eq!(entries.len(), 4);
     assert_eq!(entries.iter().filter(|entry| !entry.is_dir).count(), 3);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|entry| entry.path.as_str())
+            .collect::<Vec<_>>(),
+        ["hello.txt", "nested/b.txt", "中文名.txt", "nested"]
+    );
 
     let hello = entries
         .iter()
@@ -87,6 +94,31 @@ fn reads_rar_entry_bytes() {
 }
 
 #[test]
+fn reading_missing_entry_returns_error() {
+    let mut reader = RarReader::open(&fixture("sample.rar")).unwrap();
+    reader.entries().unwrap();
+
+    let error = reader
+        .read_entry_bytes(&ArcPath::parse("does-not-exist.txt").unwrap())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Corrupt);
+    assert_eq!(error.entry.as_deref(), Some("does-not-exist.txt"));
+}
+
+#[test]
+fn reading_directory_entry_returns_zero_bytes() {
+    let mut reader = RarReader::open(&fixture("sample.rar")).unwrap();
+    reader.entries().unwrap();
+
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("nested").unwrap())
+            .unwrap(),
+        Vec::<u8>::new()
+    );
+}
+
+#[test]
 fn encrypted_rar_entry_is_listed_but_read_is_unsupported() {
     let mut reader = RarReader::open(&fixture("sample_encrypted.rar")).unwrap();
     let entries = reader.entries().unwrap();
@@ -112,4 +144,23 @@ fn truncated_rar_reports_corrupt() {
         RarReader::open(f.path()),
         Err(error) if error.kind == ErrorKind::Corrupt
     ));
+}
+
+#[test]
+fn truncated_rar_data_reports_corrupt() {
+    let full = std::fs::read(fixture("sample.rar")).unwrap();
+    // 0xAB = 171：`中文名.txt` 的 header 已完整（数据从 0xA8 开始），
+    // 但内容只剩 3 字节，足以验证「header 完好、成员数据截断」。
+    let f = write_temp(&full[..0xAB]);
+
+    let mut reader = RarReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[2].path.as_str(), "中文名.txt");
+
+    let error = reader
+        .read_entry_bytes(&ArcPath::parse("中文名.txt").unwrap())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Corrupt);
+    assert_eq!(error.entry.as_deref(), Some("中文名.txt"));
 }
