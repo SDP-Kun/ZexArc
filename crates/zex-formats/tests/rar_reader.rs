@@ -70,7 +70,7 @@ fn lists_rar_entries_with_chinese_name() {
         .iter()
         .find(|entry| entry.path.as_str() == "hello.txt")
         .expect("hello.txt");
-    assert_eq!(hello.size, 9);
+    assert_eq!(hello.size, Some(9));
     assert!(!hello.is_dir);
     assert!(!hello.encrypted);
     assert!(hello.mtime.is_some());
@@ -81,13 +81,13 @@ fn lists_rar_entries_with_chinese_name() {
         .iter()
         .find(|entry| entry.path.as_str() == "nested/b.txt")
         .expect("nested/b.txt");
-    assert_eq!(nested.size, 6);
+    assert_eq!(nested.size, Some(6));
 
     let chinese = entries
         .iter()
         .find(|entry| entry.path.as_str() == "中文名.txt")
         .expect("中文名.txt");
-    assert_eq!(chinese.size, 8);
+    assert_eq!(chinese.size, Some(8));
     assert_eq!(chinese.mtime_kind, MtimeKind::Unix);
 
     let directory = entries
@@ -95,7 +95,7 @@ fn lists_rar_entries_with_chinese_name() {
         .find(|entry| entry.path.as_str() == "nested")
         .expect("nested directory");
     assert!(directory.is_dir);
-    assert_eq!(directory.size, 0);
+    assert_eq!(directory.size, Some(0));
 }
 
 #[test]

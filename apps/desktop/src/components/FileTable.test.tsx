@@ -64,6 +64,18 @@ const MENU_ENTRIES: Entry[] = [
   },
 ];
 
+const UNKNOWN_SIZE_ENTRIES: Entry[] = [
+  {
+    path: "stream.txt",
+    size: null,
+    compressed: 42,
+    mtime: null,
+    mtime_kind: "unix",
+    is_dir: false,
+    encrypted: false,
+  },
+];
+
 function mockViewportHeight(): void {
   Object.defineProperty(Element.prototype, "clientHeight", {
     configurable: true,
@@ -97,6 +109,24 @@ it("renders a bounded DOM window for 100k entries", async () => {
   expect(document.querySelectorAll("[data-row]").length).toBeLessThanOrEqual(
     80,
   );
+});
+
+describe("unknown size", () => {
+  it("shows a dash for the size and no ratio", async () => {
+    mockViewportHeight();
+
+    render(<FileTable entries={UNKNOWN_SIZE_ENTRIES} />);
+
+    const name = await screen.findByText("stream.txt");
+    const row = name.closest("[data-row]");
+    expect(row).not.toBeNull();
+
+    const cells = row?.querySelectorAll('[role="cell"]');
+    // 第 2 列是大小，第 4 列是压缩比。
+    expect(cells?.[1]).toHaveTextContent("—");
+    expect(cells?.[3]).toHaveTextContent("—");
+    expect(row?.textContent).not.toContain("%");
+  });
 });
 
 describe("open entry", () => {

@@ -9,10 +9,11 @@ const DASH = "—";
  * 把字节数格式化为 B / KB / MB / GB。
  *
  * B 不带小数；KB 以上保留一位小数，小数分隔符交给 `Intl.NumberFormat`
- * 按 locale 决定（英文句点、部分语言逗号）。
+ * 按 locale 决定（英文句点、部分语言逗号）。大小未知（`null`）或非有限
+ * 数值时返回破折号。
  */
-export function formatBytes(bytes: number, locale: string): string {
-  if (!Number.isFinite(bytes)) {
+export function formatBytes(bytes: number | null, locale: string): string {
+  if (bytes === null || !Number.isFinite(bytes)) {
     return DASH;
   }
 

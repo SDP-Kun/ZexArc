@@ -13,6 +13,10 @@ it("uses the locale decimal separator", () => {
   expect(formatBytes(1536, "de-DE")).toBe("1,5 KB");
 });
 
+it("returns a dash for an unknown size", () => {
+  expect(formatBytes(null, "en")).toBe("—");
+});
+
 it("returns a dash for missing or invalid times", () => {
   expect(formatTime(null, "en", "unix")).toBe("—");
   expect(formatTime(Number.NaN, "en", "wall_clock")).toBe("—");

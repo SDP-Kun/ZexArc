@@ -83,7 +83,7 @@ impl RawEntry {
         })?;
         Ok(Entry {
             path,
-            size: self.size,
+            size: Some(self.size),
             compressed: self.compressed,
             mtime: self.mtime,
             mtime_kind: MtimeKind::Unix,

@@ -184,11 +184,11 @@ fn lists_7z_entries_in_order() {
     let entries = reader.entries().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].path.as_str(), "a.txt");
-    assert_eq!(entries[0].size, 3);
+    assert_eq!(entries[0].size, Some(3));
     assert!(!entries[0].is_dir);
     assert!(!entries[0].encrypted);
     assert_eq!(entries[1].path.as_str(), "dir/b.bin");
-    assert_eq!(entries[1].size, 10);
+    assert_eq!(entries[1].size, Some(10));
 }
 
 #[test]
@@ -307,8 +307,8 @@ fn solid_block_reports_sizes_without_per_entry_compressed_size() {
     let mut reader = SevenZReader::open(f.path()).unwrap();
     let entries = reader.entries().unwrap();
     assert_eq!(entries.len(), 2);
-    assert_eq!(entries[0].size, first.len() as u64);
-    assert_eq!(entries[1].size, second.len() as u64);
+    assert_eq!(entries[0].size, Some(first.len() as u64));
+    assert_eq!(entries[1].size, Some(second.len() as u64));
     // 固体块的首个条目只带整块的 packed size，不能当作条目级压缩大小。
     assert_eq!(entries[0].compressed, None);
     assert_eq!(entries[1].compressed, None);
@@ -605,7 +605,7 @@ fn lists_directory_entry() {
     assert_eq!(entries.len(), 2);
     assert!(entries[0].is_dir);
     assert_eq!(entries[0].path.as_str(), "dir");
-    assert_eq!(entries[0].size, 0);
+    assert_eq!(entries[0].size, Some(0));
     assert!(!entries[1].is_dir);
     assert_eq!(
         reader

@@ -121,8 +121,11 @@ fn gzip_single_file_lists_one_entry_and_reads_bytes() {
     assert_eq!(entries.len(), 1);
     let entry = &entries[0];
     assert_eq!(entry.path.as_str(), "sample.txt");
-    assert_eq!(entry.size, 0);
-    assert_eq!(entry.compressed, None);
+    // gzip 尾部 ISIZE 是可廉价读到的解压后大小提示。
+    assert_eq!(entry.size, Some(b"hello gzip".len() as u64));
+    // 单文件压缩流唯一的压缩大小参照是源文件长度。
+    let source_len = fs::metadata(&path).unwrap().len();
+    assert_eq!(entry.compressed, Some(source_len));
     assert_eq!(entry.mtime, None);
     assert_eq!(entry.mtime_kind, MtimeKind::Unix);
     assert!(!entry.is_dir);
@@ -141,9 +144,9 @@ fn tar_gz_lists_inner_entries() {
     let entries = reader.entries().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].path.as_str(), "a.txt");
-    assert_eq!(entries[0].size, 3);
+    assert_eq!(entries[0].size, Some(3));
     assert_eq!(entries[1].path.as_str(), "dir/b.txt");
-    assert_eq!(entries[1].size, 3);
+    assert_eq!(entries[1].size, Some(3));
 
     assert_eq!(
         reader

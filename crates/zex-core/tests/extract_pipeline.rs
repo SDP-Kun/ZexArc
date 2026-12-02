@@ -80,12 +80,21 @@ impl ProgressSink for CancelOnSecondEntry {
 fn entry(path: &str, size: u64) -> Entry {
     Entry {
         path: ArcPath::parse(path).unwrap(),
-        size,
+        size: Some(size),
         compressed: Some(size / 2),
         mtime: None,
         mtime_kind: MtimeKind::Unix,
         is_dir: false,
         encrypted: false,
+    }
+}
+
+/// 解压后大小未知、只有压缩大小的条目（单文件压缩流）。
+fn unknown_size_entry(path: &str, compressed: u64) -> Entry {
+    Entry {
+        size: None,
+        compressed: Some(compressed),
+        ..entry(path, 0)
     }
 }
 
@@ -211,6 +220,55 @@ fn lying_declared_size_is_stopped_by_actual_byte_budget() {
     assert_eq!(err.kind, ErrorKind::LimitExceeded);
     assert_eq!(err.entry.as_deref(), Some("bomb.bin"));
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn unknown_size_with_forged_ratio_is_stopped_by_entry_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    // 大小未知、压缩大小只有 1 字节，实际却解压出 1 KiB：声明值检查被跳过，
+    // 必须由 `compressed * max_ratio` 的条目级上限在写入时拦住。
+    let mut reader = FakeReader::new([("bomb.bin", vec![b'x'; 1024])]);
+    let mut options = opts(dir.path(), ConflictPolicy::Overwrite);
+    options.limits = Limits {
+        max_ratio: 10.0,
+        ..Limits::default()
+    };
+
+    let err = extract(
+        &mut reader,
+        &[unknown_size_entry("bomb.bin", 1)],
+        &options,
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+
+    assert_eq!(err.kind, ErrorKind::LimitExceeded);
+    assert_eq!(err.entry.as_deref(), Some("bomb.bin"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn truthful_size_still_extracts_under_entry_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    // 诚实条目：声明 1024 字节、压缩 512 字节，实际写出恰好 1024 字节。
+    // 条目上限为 floor(512 * 200) = 102400，远大于实际值，不能误触发。
+    let mut reader = FakeReader::new([("honest.bin", vec![b'y'; 1024])]);
+    let report = extract(
+        &mut reader,
+        &[entry("honest.bin", 1024)],
+        &opts(dir.path(), ConflictPolicy::Overwrite),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(report.written, 1);
+    assert_eq!(report.bytes, 1024);
+    assert_eq!(
+        std::fs::read(dir.path().join("honest.bin")).unwrap().len(),
+        1024
+    );
 }
 
 #[test]
@@ -412,7 +470,7 @@ fn cancel_removes_directories_created_by_this_run() {
     let entries = vec![
         Entry {
             path: ArcPath::parse("nested").unwrap(),
-            size: 0,
+            size: Some(0),
             compressed: None,
             mtime: None,
             mtime_kind: MtimeKind::Unix,

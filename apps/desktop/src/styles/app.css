@@ -874,6 +874,24 @@
   transition: width 120ms linear;
 }
 
+/* 总大小未知（例如单文件压缩流）时的不确定进度条：一条来回滑动的亮条，
+   不使用百分比。只用既有 token，避免硬编码颜色。 */
+.zx-progress--indeterminate .zx-progress__fill {
+  width: 40%;
+  transition: none;
+  animation: zx-progress-indeterminate 1.2s ease-in-out infinite;
+}
+
+@keyframes zx-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+
+  100% {
+    transform: translateX(250%);
+  }
+}
+
 .zx-dialog__meta {
   display: flex;
   align-items: baseline;
@@ -959,6 +977,13 @@
 @media (prefers-reduced-motion: reduce) {
   .zx-progress__fill {
     transition: none;
+  }
+
+  /* 不确定进度条靠动画表达「还在进行」；停掉动画后保留静止的亮条，
+     既不消失也不制造持续的位移刺激。 */
+  .zx-progress--indeterminate .zx-progress__fill {
+    animation: none;
+    width: 100%;
   }
 }
 

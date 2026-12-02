@@ -50,7 +50,13 @@ function baseName(path: string): string {
 }
 
 function ratioPercent(entry: Entry): number | null {
-  if (entry.is_dir || entry.compressed === null || entry.size <= 0) {
+  // 大小未知或为零时无法给出有意义的百分比。
+  if (
+    entry.is_dir ||
+    entry.compressed === null ||
+    entry.size === null ||
+    entry.size <= 0
+  ) {
     return null;
   }
 
@@ -218,7 +224,9 @@ export function FileTable({
                 </span>
 
                 <span className="zx-cell zx-cell--num" role="cell">
-                  {entry.is_dir ? "—" : formatBytes(entry.size, locale)}
+                  {entry.is_dir || entry.size === null
+                    ? "—"
+                    : formatBytes(entry.size, locale)}
                 </span>
 
                 <span className="zx-cell zx-cell--num" role="cell">

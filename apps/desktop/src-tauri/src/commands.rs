@@ -469,9 +469,12 @@ fn run_extract(
 ) -> Result<ExtractReport, ArchiveError> {
     let listing = service::list(path)?;
     let entries = filter_entries(listing.entries, request.entries.as_deref())?;
+    // 只累加已知大小：单文件压缩流等条目的 size 为 None。全部未知时 total
+    // 保持 0，前端据此显示不确定进度条。
     let total = entries
         .iter()
-        .fold(0u64, |total, entry| total.saturating_add(entry.size));
+        .filter_map(|entry| entry.size)
+        .fold(0u64, u64::saturating_add);
     let progress = ProgressReporter::new(app.clone(), total);
     progress.emit(true);
 
@@ -755,7 +758,7 @@ mod tests {
     fn entry(path: &str, is_dir: bool) -> Entry {
         Entry {
             path: ArcPath::parse(path).unwrap(),
-            size: 0,
+            size: Some(0),
             compressed: None,
             mtime: None,
             mtime_kind: MtimeKind::Unix,

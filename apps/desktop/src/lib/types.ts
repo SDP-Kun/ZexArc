@@ -11,7 +11,8 @@ export type MtimeKind = "unix" | "wall_clock";
  */
 export interface Entry {
   path: string;
-  size: number;
+  /** 解压后大小；单文件压缩流无法廉价得知时为 null。 */
+  size: number | null;
   compressed: number | null;
   mtime: number | null;
   mtime_kind: MtimeKind;

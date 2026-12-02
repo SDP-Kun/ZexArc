@@ -108,6 +108,9 @@ export function ProgressDialog() {
 
   const total = progress?.total ?? 0;
   const done = progress?.done ?? 0;
+  // total 为 0 表示没有任何条目声明了已知大小（例如单文件压缩流）；
+  // 此时没有可信的分母，运行中改用不确定进度条，不显示百分比。
+  const indeterminate = isRunning && total === 0;
   const percent = isDone
     ? 100
     : total > 0
@@ -144,20 +147,22 @@ export function ProgressDialog() {
         {isRunning && (
           <>
             <div
-              className="zx-progress"
+              className={`zx-progress${indeterminate ? " zx-progress--indeterminate" : ""}`}
               role="progressbar"
               aria-label={t("progress.label")}
               aria-valuemin={0}
               aria-valuemax={100}
-              aria-valuenow={percent}
+              aria-valuenow={indeterminate ? undefined : percent}
             >
               <span
                 className="zx-progress__fill"
-                style={{ width: `${percent}%` }}
+                style={indeterminate ? undefined : { width: `${percent}%` }}
               />
             </div>
             <div className="zx-dialog__meta">
-              <span className="zx-dialog__percent">{percent}%</span>
+              {!indeterminate && (
+                <span className="zx-dialog__percent">{percent}%</span>
+              )}
               {speed > 0 && (
                 <span>
                   {t("progress.speed", {

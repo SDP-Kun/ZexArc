@@ -383,7 +383,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["readme.txt", "nested/中文.txt"]
         );
-        assert_eq!(listing.entries[1].size, 5);
+        assert_eq!(listing.entries[1].size, Some(5));
 
         let mut reader = open_reader(&archive).unwrap();
         assert_eq!(
@@ -443,7 +443,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["readme.txt", "nested/中文.txt"]
         );
-        assert_eq!(listing.entries[1].size, 5);
+        assert_eq!(listing.entries[1].size, Some(5));
 
         let mut reader = open_reader(&archive).unwrap();
         assert_eq!(

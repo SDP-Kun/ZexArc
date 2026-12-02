@@ -34,7 +34,7 @@ fn lists_entries_in_order() {
     let entries = r.entries().unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].path.as_str(), "a.txt");
-    assert_eq!(entries[0].size, 3);
+    assert_eq!(entries[0].size, Some(3));
     assert_eq!(entries[1].path.as_str(), "dir/b.bin");
 }
 

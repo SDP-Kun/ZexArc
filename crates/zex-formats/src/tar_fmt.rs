@@ -190,7 +190,7 @@ impl ArchiveReader for TarReader {
             });
             entries.push(Entry {
                 path,
-                size: entry.size(),
+                size: Some(entry.size()),
                 // TAR 本身不压缩条目，压缩发生在整个归档的外层容器上。
                 compressed: None,
                 mtime: header
@@ -305,7 +305,7 @@ impl ArchiveReader for TarReader {
             let size = entry.size();
             let prepared = Entry {
                 path: path.clone(),
-                size,
+                size: Some(size),
                 // TAR 本身不压缩条目，压缩发生在整个归档的外层容器上。
                 compressed: None,
                 mtime: header
@@ -508,7 +508,7 @@ mod tests {
         let mut r = TarReader::open(f.path()).unwrap();
         let entries = r.entries().unwrap();
         assert_eq!(entries[0].path.as_str(), "sparse.bin");
-        assert_eq!(entries[0].size, 4096);
+        assert_eq!(entries[0].size, Some(4096));
 
         let bytes = r
             .read_entry_bytes(&ArcPath::parse("sparse.bin").unwrap())
@@ -532,7 +532,7 @@ mod tests {
         let entries = r.entries().unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].path.as_str(), "a.txt");
-        assert_eq!(entries[0].size, 3);
+        assert_eq!(entries[0].size, Some(3));
         assert_eq!(entries[1].path.as_str(), "dir/b.txt");
     }
 

@@ -38,7 +38,7 @@ impl ArchiveReader for MapReader {
             .iter()
             .map(|path| Entry {
                 path: ArcPath::parse(path).unwrap(),
-                size: self.files.get(path).map_or(0, |data| data.len() as u64),
+                size: Some(self.files.get(path).map_or(0, |data| data.len() as u64)),
                 compressed: None,
                 mtime: None,
                 mtime_kind: MtimeKind::Unix,

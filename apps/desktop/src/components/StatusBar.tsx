@@ -10,6 +10,7 @@ export function StatusBar({ entries }: { entries: Entry[] }) {
 
   const totals = useMemo(() => {
     let size = 0;
+    let hasSize = false;
     let compressed = 0;
     let hasCompressed = false;
 
@@ -18,14 +19,18 @@ export function StatusBar({ entries }: { entries: Entry[] }) {
         continue;
       }
 
-      size += entry.size;
+      // 只累加已知大小；全部未知时合计显示破折号，而不是误导性的 0 B。
+      if (entry.size !== null) {
+        size += entry.size;
+        hasSize = true;
+      }
       if (entry.compressed !== null) {
         compressed += entry.compressed;
         hasCompressed = true;
       }
     }
 
-    return { size, compressed, hasCompressed };
+    return { size, hasSize, compressed, hasCompressed };
   }, [entries]);
 
   return (
@@ -37,7 +42,9 @@ export function StatusBar({ entries }: { entries: Entry[] }) {
         ·
       </span>
       <span>
-        {t("archive.totalSize", { size: formatBytes(totals.size, locale) })}
+        {t("archive.totalSize", {
+          size: formatBytes(totals.hasSize ? totals.size : null, locale),
+        })}
       </span>
       {totals.hasCompressed && (
         <>

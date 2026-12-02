@@ -40,9 +40,10 @@ struct RawEntry {
     /// 已解码的条目名称；RAR 内可能使用 `\` 分隔。
     name: String,
     /// 解压后的大小；多卷归档的成员在最终分卷头到达前可能未知。
-    size: u64,
-    /// `size` 是否由文件头明确给出。
-    size_known: bool,
+    ///
+    /// 引擎给出的 `MemberInfo::unpacked_size` 本身就是 `Option`：多卷归档的
+    /// 非最终分卷里成员大小可能尚未确定。此时保留 `None`，不再伪造为 0。
+    size: Option<u64>,
     /// 压缩后的大小。
     compressed: u64,
     /// 修改时间（Unix 秒）。
@@ -139,8 +140,7 @@ impl RarReader {
             }
             files.push(RawEntry {
                 name,
-                size: member.unpacked_size.unwrap_or(0),
-                size_known: member.unpacked_size.is_some(),
+                size: member.unpacked_size,
                 compressed: member.compressed_size,
                 mtime: member.mtime.and_then(system_time_to_unix),
                 is_dir: member.is_directory,
@@ -208,14 +208,11 @@ impl ArchiveReader for RarReader {
             .map_err(|error| rar_error(error).with_entry(path.as_str()))?;
 
         // 引擎默认校验 CRC；这里再核对文件头声明的大小，防止没有 CRC 的
-        // 异常归档静默返回短数据。
-        if raw.size_known && written != raw.size {
+        // 异常归档静默返回短数据。大小未知时无法核对，交由引擎的 CRC 保证。
+        if let Some(expected) = raw.size.filter(|&expected| expected != written) {
             return Err(ArchiveError::new(
                 ErrorKind::Corrupt,
-                format!(
-                    "entry data truncated: expected {} bytes, read {written}",
-                    raw.size
-                ),
+                format!("entry data truncated: expected {expected} bytes, read {written}"),
             )
             .with_entry(path.as_str()));
         }
@@ -295,14 +292,11 @@ impl ArchiveReader for RarReader {
                 result.map_err(|error| rar_error(error).with_entry(entry.path.as_str()))?;
 
             // 引擎默认校验 CRC；这里再核对文件头声明的大小，防止没有 CRC 的
-            // 异常归档静默返回短数据。
-            if raw.size_known && written != raw.size {
+            // 异常归档静默返回短数据。大小未知时无法核对，交由引擎的 CRC 保证。
+            if let Some(expected) = raw.size.filter(|&expected| expected != written) {
                 return Err(ArchiveError::new(
                     ErrorKind::Corrupt,
-                    format!(
-                        "entry data truncated: expected {} bytes, read {written}",
-                        raw.size
-                    ),
+                    format!("entry data truncated: expected {expected} bytes, read {written}"),
                 )
                 .with_entry(entry.path.as_str()));
             }

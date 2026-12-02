@@ -8,7 +8,7 @@
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -34,6 +34,25 @@ const XZ_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 /// TAR 的 `ustar` 签名在 512 字节头部中的偏移。
 const TAR_MAGIC_OFFSET: usize = 257;
 const TAR_MAGIC: &[u8] = b"ustar";
+/// gzip 尾部 ISIZE 字段的长度（小端 u32）。
+const GZIP_ISIZE_LEN: usize = 4;
+/// gzip 头部（至少 10 字节）与尾部（CRC32 + ISIZE，8 字节）的总长度下限。
+const GZIP_MIN_LEN: u64 = 18;
+/// 压缩文件不超过此阈值时，gzip 探测会完整解压一次做完整性校验。
+///
+/// 只读尾部 4 字节无法区分合法的 `ISIZE` 与「文件被截断后暴露出来的
+/// CRC32」——截断 4 字节的文件仍有 ≥18 字节，长度检查不会失败，读到的
+/// 4 字节同样是个 32 位整数。因此阈值必须按**压缩体积**判定，不能看那个
+/// 待验证的提示值本身。校验代价是打开这类小文件时多解压一遍；更大的文件
+/// 为保持廉价探测直接采用提示值（best effort）。
+const GZIP_VERIFY_COMPRESSED_LIMIT: u64 = 1024 * 1024;
+/// 完整性校验允许解压的字节上限；越过即放弃校验并退化为未知。
+///
+/// 压缩体积小却解压出巨量数据本身就是高压缩比（会被 `max_ratio` 拦住），
+/// 这里不为了给出提示值而无限解码。
+const GZIP_VERIFY_DECODED_LIMIT: u64 = 64 * 1024 * 1024;
+/// zstd 帧头的最大长度，含可选的字典 ID 字段。
+const ZSTD_MAX_HEADER: usize = 18;
 
 #[cfg(test)]
 thread_local! {
@@ -120,13 +139,18 @@ impl CompressedReader {
 
     /// 打开一个压缩容器，并在扫描 TAR 链时应用资源限额。
     ///
-    /// 单文件模式不读取完整解压数据，因此限额只作用于 TAR 链的列表扫描。
+    /// 单文件模式不完整解码用户数据，因此限额只作用于 TAR 链的列表扫描。
+    /// 唯一的例外是体积极小的 gzip：为确认尾部 `ISIZE` 不是截断后露出的
+    /// CRC32，会完整解码一次做完整性校验（见 `probe_gzip_isize`）。
     /// 扫描读取的解压字节数或条目数超出 `limits` 时立即返回
     /// [`ErrorKind::LimitExceeded`]。
     pub fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
+        let source = File::open(path).map_err(io_error)?;
+        // 单文件模式的 `compressed` 就是源文件长度；从同一个句柄取，避免二次
+        // 打开产生 TOCTOU 窗口。
+        let source_len = source.metadata().map_err(io_error)?.len();
         let mut head = Vec::with_capacity(SNIFF_LEN);
-        File::open(path)
-            .map_err(io_error)?
+        source
             .take(SNIFF_LEN as u64)
             .read_to_end(&mut head)
             .map_err(io_error)?;
@@ -158,9 +182,11 @@ impl CompressedReader {
         } else {
             let entry = Entry {
                 path: single_entry_name(path)?,
-                // 压缩流不记录解压后大小；实际字节数由解包层统计。
-                size: 0,
-                compressed: None,
+                // 只做廉价的头部 / 尾部探测；读不到就是未知，实际字节数仍由
+                // 解包层按写入量统计并核对限额。
+                size: probe_uncompressed_size(path, codec),
+                // 单文件压缩流没有条目级的压缩大小，唯一的参照是源文件长度。
+                compressed: Some(source_len),
                 // gzip 的 MTIME 等字段不可靠，统一留空。
                 mtime: None,
                 mtime_kind: MtimeKind::Unix,
@@ -247,7 +273,7 @@ impl CompressedReader {
             })?;
             let prepared = Entry {
                 path,
-                size: entry.size(),
+                size: Some(entry.size()),
                 // 压缩发生在整个 TAR 外层，条目自身不单独压缩。
                 compressed: None,
                 mtime: header
@@ -398,7 +424,7 @@ fn scan_tar(
         })?;
         entries.push(Entry {
             path,
-            size: raw.size,
+            size: Some(raw.size),
             // 压缩发生在整个 TAR 外层，条目自身不单独压缩。
             compressed: None,
             mtime: raw.mtime,
@@ -533,6 +559,111 @@ fn copy_decoded(reader: &mut dyn Read, out: &mut dyn std::io::Write) -> Result<(
     }
 }
 
+/// 尽力探测单文件压缩流的解压后大小。
+///
+/// 只读取少量头部 / 尾部字节；任何 I/O 或格式问题都退化为 `None`，表示
+/// 大小未知，由解包层按实际写出的字节数统计。
+///
+/// - gzip：文件尾部 4 字节小端 `ISIZE` 是解压后大小对 2^32 取模的结果。
+///   它只是一个提示：gzip 允许多个级联成员，`ISIZE` 只描述最后一个成员，
+///   因此多成员流的真实总大小可能大于它。长度不足 18 字节（10 字节头 +
+///   8 字节尾）时视为不可读。
+/// - zstd：帧头可选携带 content size，由 `ZSTD_getFrameContentSize` 读出；
+///   未声明大小或帧头不完整时为 `None`。
+/// - bzip2 / xz：流内没有可信的长度字段，恒为 `None`。
+fn probe_uncompressed_size(path: &Path, codec: Codec) -> Option<u64> {
+    match codec {
+        Codec::Gzip => probe_gzip_isize(path),
+        Codec::Zstd => probe_zstd_content_size(path),
+        Codec::Bzip2 | Codec::Xz => None,
+    }
+}
+
+/// 读取 gzip 尾部的 `ISIZE`；见 [`probe_uncompressed_size`] 的注意事项。
+fn probe_gzip_isize(path: &Path) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    if len < GZIP_MIN_LEN {
+        return None;
+    }
+    file.seek(SeekFrom::End(-(GZIP_ISIZE_LEN as i64))).ok()?;
+    let mut tail = [0u8; GZIP_ISIZE_LEN];
+    file.read_exact(&mut tail).ok()?;
+    let hint = u64::from(u32::from_le_bytes(tail));
+
+    // 只看尾部 4 字节无法区分「合法的 ISIZE」与「文件被截断后暴露出来的
+    // CRC32」：截掉 4 字节的文件仍有 ≥18 字节，长度检查不会失败，读到的
+    // 4 字节同样是个合法的 32 位整数。因此按**压缩体积**决定是否完整校验，
+    // 绝不能用待验证的提示值本身作为开关——被截断时那个值往往是巨大的 CRC。
+    // 截断 / 损坏 / 多成员流都会在校验中失败，从而诚实地退化为 `None`。
+    if len <= GZIP_VERIFY_COMPRESSED_LIMIT && gzip_round_trip(path, hint) == GzipCheck::Mismatch {
+        return None;
+    }
+    Some(hint)
+}
+
+/// gzip 完整校验的结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GzipCheck {
+    /// 完整解码成功，且解压后总字节数与提示一致。
+    Matches,
+    /// 解码失败（截断 / CRC 不符）或总字节数与提示不一致。
+    Mismatch,
+    /// 解压数据越过校验上限，放弃校验；提示仍按 best effort 采用。
+    TooLarge,
+}
+
+/// 完整解压一次 gzip 流并核对解压后总字节数。
+///
+/// 兼作完整性校验：`MultiGzDecoder` 会校验每个成员的 CRC32 与 ISIZE，截断
+/// 的流会返回错误。多成员流的尾部 ISIZE 只描述最后一个成员，与总长度不符，
+/// 同样判为 [`GzipCheck::Mismatch`]——此时提示不可信，应当视为未知。
+fn gzip_round_trip(path: &Path, expected: u64) -> GzipCheck {
+    let Ok(file) = File::open(path) else {
+        return GzipCheck::Mismatch;
+    };
+    let mut decoder = flate2::read::MultiGzDecoder::new(file);
+    let mut total = 0u64;
+    let mut buffer = [0u8; READ_BUFFER];
+    loop {
+        match decoder.read(&mut buffer) {
+            Ok(0) => {
+                return if total == expected {
+                    GzipCheck::Matches
+                } else {
+                    GzipCheck::Mismatch
+                };
+            }
+            Ok(read) => {
+                total += read as u64;
+                if total > GZIP_VERIFY_DECODED_LIMIT {
+                    // 合法的超高压缩比文件：不为了提示值无限解码，按提示采用。
+                    return GzipCheck::TooLarge;
+                }
+            }
+            Err(_) => return GzipCheck::Mismatch,
+        }
+    }
+}
+
+/// 读取 zstd 帧头声明的 content size。
+fn probe_zstd_content_size(path: &Path) -> Option<u64> {
+    let mut file = File::open(path).ok()?;
+    let mut header = [0u8; ZSTD_MAX_HEADER];
+    let mut filled = 0usize;
+    while filled < header.len() {
+        match file.read(&mut header[filled..]) {
+            Ok(0) => break,
+            Ok(read) => filled += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        }
+    }
+    zstd::zstd_safe::get_frame_content_size(&header[..filled])
+        .ok()
+        .flatten()
+}
+
 /// 单文件条目的名字：去掉压缩扩展名后的归档文件名。
 fn single_entry_name(path: &Path) -> Result<ArcPath, ArchiveError> {
     let stem = path
@@ -614,6 +745,72 @@ mod tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(data).unwrap();
         encoder.finish().unwrap()
+    }
+
+    /// 生成带帧 content size 的 zstd 帧（`zstd` 编码器默认不写该字段）。
+    fn zstd_with_content_size(data: &[u8]) -> Vec<u8> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder
+            .set_pledged_src_size(Some(data.len() as u64))
+            .unwrap();
+        encoder.include_contentsize(true).unwrap();
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn gzip_isize_is_read_from_the_trailer() {
+        let payload = b"hello isize";
+        let (_dir, path) = write_temp(&gzip(payload), "note.txt.gz");
+        assert_eq!(
+            probe_uncompressed_size(&path, Codec::Gzip),
+            Some(payload.len() as u64)
+        );
+    }
+
+    #[test]
+    fn gzip_shorter_than_a_header_and_trailer_has_no_known_size() {
+        let mut bytes = gzip(b"hello isize");
+        assert!(
+            bytes.len() as u64 > GZIP_MIN_LEN,
+            "fixture must be longer than the minimum"
+        );
+        bytes.truncate((GZIP_MIN_LEN - 1) as usize);
+        let (_dir, path) = write_temp(&bytes, "cut.txt.gz");
+        assert_eq!(probe_uncompressed_size(&path, Codec::Gzip), None);
+    }
+
+    #[test]
+    fn gzip_truncated_trailer_has_no_known_size() {
+        // 截掉尾部 4 字节后，文件仍 >=18 字节：只做长度检查会把 CRC32 误当
+        // ISIZE，必须靠完整校验识别出来并退化为未知。
+        let mut bytes = gzip(b"hello isize");
+        assert!(
+            bytes.len() as u64 > GZIP_MIN_LEN + GZIP_ISIZE_LEN as u64,
+            "fixture must stay above the minimum after truncation"
+        );
+        bytes.truncate(bytes.len() - GZIP_ISIZE_LEN);
+        let (_dir, path) = write_temp(&bytes, "cut-tail.txt.gz");
+        assert_eq!(probe_uncompressed_size(&path, Codec::Gzip), None);
+    }
+
+    #[test]
+    fn zstd_frame_content_size_is_read_from_the_header() {
+        let payload = b"hello zstd content size";
+        let (_dir, path) = write_temp(&zstd_with_content_size(payload), "note.txt.zst");
+        assert_eq!(
+            probe_uncompressed_size(&path, Codec::Zstd),
+            Some(payload.len() as u64)
+        );
+    }
+
+    #[test]
+    fn zstd_without_a_declared_content_size_is_unknown() {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.write_all(b"no content size").unwrap();
+        let bytes = encoder.finish().unwrap();
+        let (_dir, path) = write_temp(&bytes, "note.txt.zst");
+        assert_eq!(probe_uncompressed_size(&path, Codec::Zstd), None);
     }
 
     fn make_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {

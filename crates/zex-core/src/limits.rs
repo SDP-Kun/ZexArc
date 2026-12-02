@@ -29,14 +29,18 @@ impl Limits {
     /// 校验下一个条目是否仍在限额内。
     ///
     /// `entries_so_far` 为已读条目数，`total_so_far` 为已累计的解压字节数，
-    /// `entry_size` 为本条目解压后的大小，`compressed` 为压缩后的大小（未知时
-    /// 为 `None`，此时跳过压缩比检查）。依次检查条目数、累计大小与压缩比，
-    /// 任一超限即返回 [`ErrorKind::LimitExceeded`]。
+    /// `entry_size` 为本条目解压后的大小（`None` 表示未知），`compressed`
+    /// 为压缩后的大小。依次检查条目数、累计大小与压缩比，任一超限即返回
+    /// [`ErrorKind::LimitExceeded`]。
+    ///
+    /// `entry_size` 为 `None` 时跳过声明值的大小与压缩比检查：单文件压缩流
+    /// 在打开时无法廉价得知解压后大小，真正的上限由解包写入器按实际字节数
+    /// 执行（见 `extract::EntryWriter`）。条目数检查与大小无关，始终执行。
     pub fn check_entry(
         &self,
         entries_so_far: usize,
         total_so_far: u64,
-        entry_size: u64,
+        entry_size: Option<u64>,
         compressed: Option<u64>,
     ) -> Result<(), ArchiveError> {
         if entries_so_far >= self.max_entries {
@@ -45,6 +49,11 @@ impl Limits {
                 format!("entries: {entries_so_far} >= {}", self.max_entries),
             ));
         }
+
+        let Some(entry_size) = entry_size else {
+            // 未知大小：声明值不可信，累计与压缩比都留到写入时按实际字节核对。
+            return Ok(());
+        };
 
         let total_after = total_so_far.saturating_add(entry_size);
         if total_after > self.max_total_bytes {
@@ -76,7 +85,7 @@ mod tests {
     #[test]
     fn default_limits_accept_normal_archive() {
         let l = Limits::default();
-        assert!(l.check_entry(10, 1_000_000, 500, Some(400)).is_ok());
+        assert!(l.check_entry(10, 1_000_000, Some(500), Some(400)).is_ok());
     }
 
     #[test]
@@ -85,7 +94,7 @@ mod tests {
             max_entries: 3,
             ..Default::default()
         };
-        let err = l.check_entry(3, 0, 1, None).unwrap_err();
+        let err = l.check_entry(3, 0, Some(1), None).unwrap_err();
         assert_eq!(err.kind, ErrorKind::LimitExceeded);
     }
 
@@ -95,7 +104,7 @@ mod tests {
             max_total_bytes: 100,
             ..Default::default()
         };
-        assert!(l.check_entry(0, 90, 20, None).is_err());
+        assert!(l.check_entry(0, 90, Some(20), None).is_err());
     }
 
     #[test]
@@ -104,7 +113,28 @@ mod tests {
             max_ratio: 10.0,
             ..Default::default()
         };
-        assert!(l.check_entry(0, 0, 1_000, Some(1)).is_err());
+        assert!(l.check_entry(0, 0, Some(1_000), Some(1)).is_err());
+    }
+
+    #[test]
+    fn unknown_size_skips_declared_size_and_ratio_checks() {
+        let l = Limits {
+            max_total_bytes: 100,
+            max_ratio: 10.0,
+            ..Default::default()
+        };
+        // 声明值不可信：累计大小与压缩比都留给写入阶段按实际字节核对。
+        assert!(l.check_entry(0, 9_999, None, Some(1)).is_ok());
+    }
+
+    #[test]
+    fn unknown_size_still_enforces_entry_count() {
+        let l = Limits {
+            max_entries: 3,
+            ..Default::default()
+        };
+        let err = l.check_entry(3, 0, None, Some(1)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::LimitExceeded);
     }
 
     #[test]

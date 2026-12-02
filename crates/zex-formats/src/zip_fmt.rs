@@ -110,7 +110,7 @@ impl ArchiveReader for ZipReader {
                 .or_insert((position, file.encrypted()));
             let entry = Entry {
                 path,
-                size: file.size(),
+                size: Some(file.size()),
                 compressed: Some(file.compressed_size()),
                 // DOS 时间没有时区，只是写入者本机的墙钟时间；按 UTC 读出
                 // 保存原值，前端展示时同样按 UTC 渲染，避免二次偏移。

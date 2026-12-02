@@ -360,11 +360,18 @@ impl EntrySink for PipelineSink<'_> {
 
         // 头部声明的大小只作早期过滤；真正可信的是实际写出的字节数，因此把
         // 本次运行的剩余预算交给写入器逐块核对。
-        let remaining = self
+        let run_remaining = self
             .opts
             .limits
             .max_total_bytes
             .saturating_sub(self.state.report.bytes);
+        // 单条目上限按压缩大小推导，对所有带压缩大小的条目生效，而不只是
+        // `size == None` 的条目：gzip 多成员流的 ISIZE 只描述最后一个成员，
+        // 由它推出的声明大小在完整解码前并不可信。诚实归档不会触发这条上限
+        // （声明值已通过同一 max_ratio 检查，实际字节数不超过声明值），
+        // 伪造声明值的归档则被它拦住。
+        let entry_cap = entry_byte_cap(entry.compressed, self.opts.limits.max_ratio);
+        let remaining = run_remaining.min(entry_cap);
         self.active = ActiveEntry::File(ActiveFile {
             writer: EntryWriter::new(file, self.progress, self.cancel, remaining),
             temp: target.replace_existing.then_some(write_path),
@@ -719,9 +726,27 @@ fn cancelled_error() -> ArchiveError {
 fn limit_error(entry: &str) -> ArchiveError {
     ArchiveError::new(
         ErrorKind::LimitExceeded,
-        "decompressed bytes exceed max_total_bytes",
+        "decompressed bytes exceed the extraction budget",
     )
     .with_entry(entry)
+}
+
+/// 单个条目的实际字节上限：`floor(compressed × max_ratio)`。
+///
+/// 压缩大小缺失或为 0 时没有可推导的参照，返回 [`u64::MAX`]，上限完全交给
+/// 运行级预算。`max_ratio` 非有限值（NaN / 无穷）时同样不做条目级限制，
+/// 与 [`Limits::check_entry`] 的比较语义保持一致。
+fn entry_byte_cap(compressed: Option<u64>, max_ratio: f64) -> u64 {
+    let Some(compressed) = compressed.filter(|&bytes| bytes > 0) else {
+        return u64::MAX;
+    };
+    let cap = compressed as f64 * max_ratio;
+    if cap.is_finite() && cap >= 0.0 {
+        // f64 → u64 的 `as` 转换对超范围正值饱和到 u64::MAX，不会回绕。
+        cap as u64
+    } else {
+        u64::MAX
+    }
 }
 
 #[cfg(all(test, windows))]

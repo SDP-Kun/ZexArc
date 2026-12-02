@@ -212,7 +212,7 @@ mod tests {
     fn entry(path: &str) -> Entry {
         Entry {
             path: ArcPath::parse(path).unwrap(),
-            size: 0,
+            size: Some(0),
             compressed: None,
             mtime: None,
             mtime_kind: MtimeKind::Unix,

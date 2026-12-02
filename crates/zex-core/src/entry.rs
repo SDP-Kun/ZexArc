@@ -21,7 +21,10 @@ pub struct Entry {
     /// 已解码、已校验的归档内部路径。
     pub path: ArcPath,
     /// 解压后的大小（字节）。
-    pub size: u64,
+    ///
+    /// 单文件压缩流等无法在打开时廉价得知真实大小的场景为 `None`；此时
+    /// 解包层仍会按实际写出的字节数执行限额。
+    pub size: Option<u64>,
     /// 压缩后的大小（字节），未知时为 `None`。
     pub compressed: Option<u64>,
     /// 修改时间（Unix 时间戳，秒）。

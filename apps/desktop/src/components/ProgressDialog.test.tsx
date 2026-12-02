@@ -32,6 +32,40 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it("renders an indeterminate bar when the total size is unknown", () => {
+  useArchiveStore.setState({
+    status: "extracting",
+    archivePath: "C:\\archives\\sample.txt.gz",
+    // 没有任何条目声明已知大小：total 为 0。
+    progress: { done: 512, total: 0 },
+    task: { dest: "D:\\out", entries: null, status: "running", error: null },
+  });
+
+  render(<ProgressDialog />);
+
+  const bar = screen.getByRole("progressbar");
+  expect(bar).toHaveClass("zx-progress--indeterminate");
+  expect(bar).not.toHaveAttribute("aria-valuenow");
+  // 不确定态不显示百分比数字。
+  expect(screen.queryByText(/%/)).toBeNull();
+});
+
+it("keeps the percentage bar when the total size is known", () => {
+  useArchiveStore.setState({
+    status: "extracting",
+    archivePath: "C:\\archives\\sample.zip",
+    progress: { done: 5, total: 10 },
+    task: { dest: "D:\\out", entries: null, status: "running", error: null },
+  });
+
+  render(<ProgressDialog />);
+
+  const bar = screen.getByRole("progressbar");
+  expect(bar).not.toHaveClass("zx-progress--indeterminate");
+  expect(bar).toHaveAttribute("aria-valuenow", "50");
+  expect(screen.getByText("50%")).toBeInTheDocument();
+});
+
 it("auto-closes a later success after cancelling while hovered", () => {
   vi.useFakeTimers();
 
