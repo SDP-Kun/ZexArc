@@ -166,6 +166,72 @@ describe("extractTo", () => {
     resolveExtract({ written: 1, skipped: 0, bytes: 5, renamed: [] });
     await extraction;
   });
+
+  it("does not send an entries filter for a full extraction", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+
+    expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+      path: LISTING.path,
+      request: { dest: "D:\\output", conflict: "overwrite" },
+    });
+  });
+});
+
+describe("extractSelected", () => {
+  it("sends only the selected paths to the backend", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore
+      .getState()
+      .extractSelected(["nested/中文.txt"], "D:\\output");
+
+    expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+      path: LISTING.path,
+      request: {
+        dest: "D:\\output",
+        conflict: "overwrite",
+        entries: ["nested/中文.txt"],
+      },
+    });
+    expect(useArchiveStore.getState().status).toBe("ready");
+  });
+
+  it("ignores an empty selection", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    invokeMock.mockClear();
+
+    await useArchiveStore.getState().extractSelected([], "D:\\output");
+
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(useArchiveStore.getState().status).toBe("ready");
+  });
 });
 
 describe("cancel", () => {

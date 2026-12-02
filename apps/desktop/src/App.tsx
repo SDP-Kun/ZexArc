@@ -12,6 +12,7 @@ import {
   pickArchive,
   pickDirectory,
 } from "./lib/commands";
+import type { Entry } from "./lib/types";
 import { useArchiveStore } from "./store/useArchiveStore";
 import "./styles/app.css";
 
@@ -40,6 +41,7 @@ export default function App() {
   const currentDir = useArchiveStore((state) => state.currentDir);
   const openArchive = useArchiveStore((state) => state.openArchive);
   const extractTo = useArchiveStore((state) => state.extractTo);
+  const extractSelected = useArchiveStore((state) => state.extractSelected);
   const setViewMode = useArchiveStore((state) => state.setViewMode);
   const setCurrentDir = useArchiveStore((state) => state.setCurrentDir);
 
@@ -104,6 +106,17 @@ export default function App() {
     }
   };
 
+  const handleExtractEntry = async (entry: Entry) => {
+    try {
+      const dest = await pickDirectory(t("progress.chooseDestination"));
+      if (dest !== null) {
+        await extractSelected([entry.path], dest);
+      }
+    } catch (dialogError) {
+      console.error("zex-arch: destination dialog failed", dialogError);
+    }
+  };
+
   return (
     <div className="app-shell zx-app">
       <Toolbar
@@ -122,6 +135,7 @@ export default function App() {
             viewMode={viewMode}
             currentDir={currentDir}
             onNavigate={setCurrentDir}
+            onExtractEntry={(entry) => void handleExtractEntry(entry)}
           />
         ) : (
           <EmptyState

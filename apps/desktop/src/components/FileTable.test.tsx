@@ -1,6 +1,13 @@
-import { cleanup, render, waitFor } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import i18n from "../i18n";
 import type { Entry } from "../lib/types";
 import { FileTable, computeWindow } from "./FileTable";
 
@@ -8,6 +15,10 @@ const originalClientHeight = Object.getOwnPropertyDescriptor(
   Element.prototype,
   "clientHeight",
 );
+
+beforeEach(async () => {
+  await i18n.changeLanguage("en");
+});
 
 afterEach(() => {
   cleanup();
@@ -32,6 +43,34 @@ function makeEntries(count: number): Entry[] {
   }));
 }
 
+const MENU_ENTRIES: Entry[] = [
+  {
+    path: "alpha.txt",
+    size: 10,
+    compressed: 5,
+    mtime: null,
+    mtime_kind: "unix",
+    is_dir: false,
+    encrypted: false,
+  },
+  {
+    path: "folder",
+    size: 0,
+    compressed: null,
+    mtime: null,
+    mtime_kind: "unix",
+    is_dir: true,
+    encrypted: false,
+  },
+];
+
+function mockViewportHeight(): void {
+  Object.defineProperty(Element.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 640,
+  });
+}
+
 it("never returns more rows than viewport plus overscan", () => {
   const { start, end } = computeWindow(100_000, 32, 640, 12);
   expect(end - start).toBeLessThanOrEqual(20 + 12 * 2);
@@ -48,10 +87,7 @@ it("returns an empty window for an empty list", () => {
 });
 
 it("renders a bounded DOM window for 100k entries", async () => {
-  Object.defineProperty(Element.prototype, "clientHeight", {
-    configurable: true,
-    get: () => 640,
-  });
+  mockViewportHeight();
 
   render(<FileTable entries={makeEntries(100_000)} />);
 
@@ -61,4 +97,92 @@ it("renders a bounded DOM window for 100k entries", async () => {
   expect(document.querySelectorAll("[data-row]").length).toBeLessThanOrEqual(
     80,
   );
+});
+
+describe("context menu", () => {
+  it("opens at the cursor for a file and extracts that entry", async () => {
+    mockViewportHeight();
+    const onExtractEntry = vi.fn();
+
+    render(
+      <FileTable entries={MENU_ENTRIES} onExtractEntry={onExtractEntry} />,
+    );
+
+    const row = await screen.findByText("alpha.txt");
+    fireEvent.contextMenu(row, { clientX: 40, clientY: 50 });
+
+    const menu = screen.getByRole("menu");
+    expect(menu).toHaveStyle({ left: "40px", top: "50px" });
+
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: "Extract this item…" }),
+    );
+
+    expect(onExtractEntry).toHaveBeenCalledWith(MENU_ENTRIES[0]);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("offers folder extraction for a directory row", async () => {
+    mockViewportHeight();
+
+    render(
+      <FileTable entries={MENU_ENTRIES} onExtractEntry={() => undefined} />,
+    );
+
+    const row = await screen.findByText("folder/");
+    fireEvent.contextMenu(row, { clientX: 10, clientY: 10 });
+
+    expect(
+      screen.getByRole("menuitem", { name: "Extract this folder…" }),
+    ).toBeInTheDocument();
+  });
+
+  it("closes on Escape", async () => {
+    mockViewportHeight();
+
+    render(
+      <FileTable entries={MENU_ENTRIES} onExtractEntry={() => undefined} />,
+    );
+
+    fireEvent.contextMenu(await screen.findByText("alpha.txt"), {
+      clientX: 10,
+      clientY: 10,
+    });
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("closes on an outside pointer press", async () => {
+    mockViewportHeight();
+
+    render(
+      <FileTable entries={MENU_ENTRIES} onExtractEntry={() => undefined} />,
+    );
+
+    fireEvent.contextMenu(await screen.findByText("alpha.txt"), {
+      clientX: 10,
+      clientY: 10,
+    });
+
+    fireEvent.mouseDown(document.body);
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
+
+  it("closes on scroll", async () => {
+    mockViewportHeight();
+
+    render(
+      <FileTable entries={MENU_ENTRIES} onExtractEntry={() => undefined} />,
+    );
+
+    fireEvent.contextMenu(await screen.findByText("alpha.txt"), {
+      clientX: 10,
+      clientY: 10,
+    });
+
+    fireEvent.scroll(screen.getByRole("table"));
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
 });

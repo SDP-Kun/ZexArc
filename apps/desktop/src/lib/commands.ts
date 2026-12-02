@@ -30,6 +30,11 @@ export interface ExtractRequest {
   dest: string;
   /** 目标已存在时的策略；P0 固定覆盖。 */
   conflict?: "overwrite" | "skip";
+  /**
+   * 只解压这些归档内路径；缺省/`null` 表示全量。
+   * 文件按精确路径匹配，目录按 `<path>/` 前缀匹配。
+   */
+  entries?: string[] | null;
 }
 
 /** `extract_archive` 的返回值。 */

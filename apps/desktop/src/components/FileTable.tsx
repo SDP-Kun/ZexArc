@@ -9,6 +9,7 @@ import {
 import i18n, { useT } from "../i18n";
 import { formatBytes, formatTime } from "../lib/format";
 import type { Entry } from "../lib/types";
+import { ContextMenu } from "./ContextMenu";
 import { FileIcon, FolderIcon } from "./icons";
 
 /** 文件表固定行高（px），与设计 token `--zx-row-h` 保持一致。 */
@@ -113,15 +114,23 @@ function LockIcon() {
 export function FileTable({
   entries,
   onOpenDir,
+  onExtractEntry,
 }: {
   entries: Entry[];
   /** 双击目录行时调用；未提供时忽略双击（树形视图不导航）。 */
   onOpenDir?: (path: string) => void;
+  /** 右键菜单选择解压时调用；参数是光标下的条目。 */
+  onExtractEntry?: (entry: Entry) => void;
 }) {
   const t = useT();
   const locale = i18n.language || "en";
   const scrollRef = useRef<HTMLDivElement>(null);
   const viewportHeight = useViewportHeight(scrollRef);
+  const [menu, setMenu] = useState<{
+    x: number;
+    y: number;
+    entry: Entry;
+  } | null>(null);
 
   const rowVirtualizer = useVirtualizer({
     count: entries.length,
@@ -204,6 +213,14 @@ export function FileTable({
                     onOpenDir?.(entry.path);
                   }
                 }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setMenu({
+                    x: event.clientX,
+                    y: event.clientY,
+                    entry,
+                  });
+                }}
                 style={{
                   height: `${virtualRow.size}px`,
                   transform: `translateY(${virtualRow.start}px)`,
@@ -264,6 +281,27 @@ export function FileTable({
           })}
         </div>
       </div>
+
+      {menu !== null && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          ariaLabel={t("menu.label")}
+          items={[
+            {
+              label: menu.entry.is_dir
+                ? t("menu.extractFolder")
+                : t("menu.extractItem"),
+              onSelect: () => {
+                const entry = menu.entry;
+                setMenu(null);
+                onExtractEntry?.(entry);
+              },
+            },
+          ]}
+          onClose={() => setMenu(null)}
+        />
+      )}
     </div>
   );
 }

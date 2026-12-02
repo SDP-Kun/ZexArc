@@ -52,6 +52,11 @@
     "expand": "Expand {{name}}",
     "collapse": "Collapse {{name}}"
   },
+  "menu": {
+    "label": "Item actions",
+    "extractItem": "Extract this item…",
+    "extractFolder": "Extract this folder…"
+  },
   "errors": {
     "WrongPassword": "Wrong password",
     "Corrupt": "The archive is corrupted",

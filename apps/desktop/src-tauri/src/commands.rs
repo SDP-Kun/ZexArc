@@ -3,16 +3,18 @@
 //! Rust 侧只返回机器可读错误（[`ArchiveErrorDto`]）；[`ArchiveError::detail`]
 //! 仅写入 stderr 供日志排查，不进入前端。
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use tauri::{AppHandle, Emitter};
-use zex_core::error::ArchiveError;
+use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::extract::{extract, ConflictPolicy, ExtractOptions, ExtractReport};
 use zex_core::limits::Limits;
 use zex_core::progress::{CancelToken, ProgressSink};
+use zex_core::Entry;
 
 use crate::service::{self, ArchiveListing};
 
@@ -119,6 +121,11 @@ pub struct ExtractRequest {
     /// 目标已存在时的处理策略，缺省为覆盖。
     #[serde(default)]
     pub conflict: ConflictPolicyDto,
+    /// 只解压这些条目；`None` 表示全量。
+    ///
+    /// 文件按精确路径匹配；目录按 `<path>/` 前缀匹配，并包含目录自身。
+    #[serde(default)]
+    pub entries: Option<Vec<String>>,
 }
 
 /// 列出归档条目。
@@ -220,8 +227,9 @@ fn run_extract(
     request: &ExtractRequest,
     cancel: &CancelToken,
 ) -> Result<ExtractReport, ArchiveError> {
+    let listing = service::list(path)?;
+    let entries = filter_entries(listing.entries, request.entries.as_deref())?;
     let mut reader = service::open_reader(path)?;
-    let entries = reader.entries()?;
     let total = entries.iter().map(|entry| entry.size).sum::<u64>();
     let progress = ProgressReporter::new(app.clone(), total);
     progress.emit(true);
@@ -234,6 +242,45 @@ fn run_extract(
     };
 
     extract(reader.as_mut(), &entries, &options, &progress, cancel)
+}
+
+/// 按请求的条目列表过滤归档清单。
+///
+/// `None` 保持全量；文件按精确路径匹配，目录（含没有显式目录条目的隐式
+/// 目录）按 `<path>/` 前缀匹配，并包含目录自身。过滤后为空时报
+/// [`ErrorKind::Unsupported`]，detail 只用于日志。选择通常只有一项，
+/// 因此按清单逐条与选择比较即可。
+fn filter_entries(
+    entries: Vec<Entry>,
+    selection: Option<&[String]>,
+) -> Result<Vec<Entry>, ArchiveError> {
+    let Some(selection) = selection else {
+        return Ok(entries);
+    };
+
+    let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+    let filtered: Vec<Entry> = entries
+        .into_iter()
+        .filter(|entry| {
+            let path = entry.path.as_str();
+            selected.contains(path) || selected.iter().any(|dir| is_descendant(path, dir))
+        })
+        .collect();
+
+    if filtered.is_empty() {
+        return Err(ArchiveError::new(
+            ErrorKind::Unsupported,
+            "no matching entries",
+        ));
+    }
+
+    Ok(filtered)
+}
+
+/// `path` 是否位于目录 `dir` 下（前缀必须止于 `/`，避免 `nest` 命中 `nesting`）。
+fn is_descendant(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
 }
 
 /// 常规进度最多每 33 ms 推送一次；开始与结束事件必定发送。
@@ -316,6 +363,108 @@ impl ProgressSink for ProgressReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zex_core::entry::MtimeKind;
+    use zex_core::path::ArcPath;
+
+    fn entry(path: &str, is_dir: bool) -> Entry {
+        Entry {
+            path: ArcPath::parse(path).unwrap(),
+            size: 0,
+            compressed: None,
+            mtime: None,
+            mtime_kind: MtimeKind::Unix,
+            is_dir,
+            encrypted: false,
+        }
+    }
+
+    fn paths(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.path.as_str()).collect()
+    }
+
+    #[test]
+    fn filter_without_a_selection_keeps_every_entry() {
+        let all = vec![
+            entry("readme.txt", false),
+            entry("nested", true),
+            entry("nested/a.txt", false),
+        ];
+
+        let filtered = filter_entries(all, None).unwrap();
+
+        assert_eq!(paths(&filtered), ["readme.txt", "nested", "nested/a.txt"]);
+    }
+
+    #[test]
+    fn filter_matches_files_exactly() {
+        let all = vec![
+            entry("a.txt", false),
+            entry("ab.txt", false),
+            entry("dir/a.txt", false),
+            entry("dir", true),
+        ];
+
+        let selected = vec!["dir/a.txt".to_owned()];
+        let filtered = filter_entries(all, Some(&selected)).unwrap();
+
+        assert_eq!(paths(&filtered), ["dir/a.txt"]);
+    }
+
+    #[test]
+    fn filter_matches_a_directory_and_all_of_its_children() {
+        let all = vec![
+            entry("nested", true),
+            entry("nested/a.txt", false),
+            entry("nested/deep/b.txt", false),
+            entry("nesting/c.txt", false),
+            entry("other.txt", false),
+        ];
+
+        let selected = vec!["nested".to_owned()];
+        let filtered = filter_entries(all, Some(&selected)).unwrap();
+
+        assert_eq!(
+            paths(&filtered),
+            ["nested", "nested/a.txt", "nested/deep/b.txt"]
+        );
+    }
+
+    #[test]
+    fn filter_treats_implied_directories_as_prefixes() {
+        let all = vec![
+            entry("nested/a.txt", false),
+            entry("nested/deep/b.txt", false),
+            entry("other.txt", false),
+        ];
+
+        let selected = vec!["nested".to_owned()];
+        let filtered = filter_entries(all, Some(&selected)).unwrap();
+
+        assert_eq!(paths(&filtered), ["nested/a.txt", "nested/deep/b.txt"]);
+    }
+
+    #[test]
+    fn filter_rejects_a_selection_with_no_matches() {
+        let all = vec![entry("readme.txt", false), entry("nested/a.txt", false)];
+
+        let selected = vec!["missing".to_owned()];
+        let error = filter_entries(all, Some(&selected)).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert!(error.entry.is_none());
+        assert_eq!(error.detail, "no matching entries");
+    }
+
+    #[test]
+    fn filter_rejects_an_empty_selection() {
+        let all = vec![entry("readme.txt", false)];
+
+        let selected: Vec<String> = Vec::new();
+        let error = filter_entries(all, Some(&selected)).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert_eq!(error.detail, "no matching entries");
+    }
 
     #[test]
     fn only_the_owning_task_clears_the_cancel_token() {

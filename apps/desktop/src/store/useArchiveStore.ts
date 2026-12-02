@@ -13,7 +13,6 @@ import {
   readViewMode,
   type ViewMode,
 } from "../lib/viewMode";
-
 /**
  * 归档生命周期状态。
  *
@@ -67,6 +66,8 @@ export interface ArchiveState {
   openArchive: (path: string) => Promise<void>;
   /** 解压当前归档到 `dest`。 */
   extractTo: (dest: string) => Promise<void>;
+  /** 只解压 `paths` 指定的条目到 `dest`。 */
+  extractSelected: (paths: string[], dest: string) => Promise<void>;
   /** 取消正在执行的解压任务。 */
   cancel: () => Promise<void>;
   /** 关闭已结束（成功）的解压对话框。 */
@@ -89,6 +90,95 @@ let extractRun = 0;
 
 /** 打开归档的请求代次；后发的请求覆盖先发的请求。 */
 let openRun = 0;
+
+type SetState = (
+  partial:
+    | Partial<ArchiveState>
+    | ((state: ArchiveState) => Partial<ArchiveState>),
+) => void;
+
+/**
+ * 执行一次解压；`entries === null` 表示全量，否则只解压指定条目。
+ *
+ * `extractTo` 与 `extractSelected` 共用进度、取消与错误处理，保证两条路径
+ * 的状态机完全一致。
+ */
+async function runExtract(
+  set: SetState,
+  get: () => ArchiveState,
+  dest: string,
+  entries: string[] | null,
+): Promise<void> {
+  const archivePath = get().archivePath;
+  if (archivePath === null || get().status !== "ready") {
+    return;
+  }
+
+  const run = ++extractRun;
+  let unlisten: (() => void) | null = null;
+
+  set({
+    status: "extracting",
+    error: null,
+    progress: { done: 0, total: 0 },
+    task: { dest, status: "running", error: null },
+  });
+
+  try {
+    unlisten = await onExtractProgress((event) => {
+      if (run !== extractRun) {
+        return;
+      }
+      set({ progress: { done: event.done, total: event.total } });
+    });
+
+    if (run !== extractRun) {
+      return;
+    }
+
+    const report = await extractArchive(archivePath, {
+      dest,
+      conflict: "overwrite",
+      ...(entries === null ? {} : { entries }),
+    });
+    if (run !== extractRun) {
+      return;
+    }
+
+    set((state) => {
+      const total = state.progress?.total ?? report.bytes;
+      return {
+        status: "ready",
+        error: null,
+        progress: { done: total, total },
+        task: state.task
+          ? { ...state.task, status: "done", error: null }
+          : null,
+      };
+    });
+  } catch (error) {
+    if (run !== extractRun) {
+      return;
+    }
+
+    const dto = toArchiveErrorDto(error);
+    // 取消是用户主动行为，不当作失败展示。
+    if (dto.kind === "Cancelled") {
+      set({ status: "ready", progress: null, task: null, error: null });
+      return;
+    }
+
+    set((state) => ({
+      status: "ready",
+      error: dto,
+      task: state.task
+        ? { ...state.task, status: "error", error: dto }
+        : null,
+    }));
+  } finally {
+    unlisten?.();
+  }
+}
 
 export const useArchiveStore = create<ArchiveState>((set, get) => ({
   entries: [],
@@ -146,75 +236,13 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     }
   },
 
-  extractTo: async (dest) => {
-    const archivePath = get().archivePath;
-    if (archivePath === null || get().status !== "ready") {
-      return;
+  extractTo: (dest) => runExtract(set, get, dest, null),
+
+  extractSelected: (paths, dest) => {
+    if (paths.length === 0) {
+      return Promise.resolve();
     }
-
-    const run = ++extractRun;
-    let unlisten: (() => void) | null = null;
-
-    set({
-      status: "extracting",
-      error: null,
-      progress: { done: 0, total: 0 },
-      task: { dest, status: "running", error: null },
-    });
-
-    try {
-      unlisten = await onExtractProgress((event) => {
-        if (run !== extractRun) {
-          return;
-        }
-        set({ progress: { done: event.done, total: event.total } });
-      });
-
-      if (run !== extractRun) {
-        return;
-      }
-
-      const report = await extractArchive(archivePath, {
-        dest,
-        conflict: "overwrite",
-      });
-      if (run !== extractRun) {
-        return;
-      }
-
-      set((state) => {
-        const total = state.progress?.total ?? report.bytes;
-        return {
-          status: "ready",
-          error: null,
-          progress: { done: total, total },
-          task: state.task
-            ? { ...state.task, status: "done", error: null }
-            : null,
-        };
-      });
-    } catch (error) {
-      if (run !== extractRun) {
-        return;
-      }
-
-      const dto = toArchiveErrorDto(error);
-      // 取消是用户主动行为，不当作失败展示。
-      if (dto.kind === "Cancelled") {
-        set({ status: "ready", progress: null, task: null, error: null });
-        return;
-      }
-
-      set((state) => ({
-        status: "ready",
-        error: dto,
-        task: state.task
-          ? { ...state.task, status: "error", error: dto }
-          : null,
-      }));
-    } finally {
-      unlisten?.();
-    }
+    return runExtract(set, get, dest, paths);
   },
 
   cancel: async () => {
