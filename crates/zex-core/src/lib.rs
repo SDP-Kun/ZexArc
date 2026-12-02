@@ -2,6 +2,7 @@ pub mod detect;
 pub mod encoding;
 pub mod entry;
 pub mod error;
+pub mod extract;
 pub mod limits;
 pub mod path;
 pub mod progress;
