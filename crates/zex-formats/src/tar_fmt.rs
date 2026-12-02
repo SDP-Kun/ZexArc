@@ -1,10 +1,14 @@
 //! TAR 读取器。
 //!
-//! TAR 没有中央目录，条目按 512 字节块顺序排列，因此每次操作都从头重新扫描。
+//! TAR 没有中央目录，条目按 512 字节块顺序排列。列表时用 `entries_with_seek`
+//! 一次性扫过头部并缓存每个条目的数据偏移与长度，之后读取单个条目时直接
+//! seek 到数据区，不再为每个条目从头重扫。
+//!
 //! 文件名以原始字节存储，也没有 ZIP 的 UTF-8 标志；[`TarReader::open`] 扫描
 //! 整批文件名探测编码，[`TarReader::entries`] 逐个解码并用 [`ArcPath`] 校验
 //! 路径，任何跳逸路径都会使列表失败。
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -22,6 +26,10 @@ const READ_BUFFER: usize = 64 * 1024;
 pub struct TarReader {
     file: File,
     encoding: Encoding,
+    /// 解码后路径 →（数据偏移, 数据长度）。
+    index: HashMap<ArcPath, (u64, u64)>,
+    /// 索引是否可用；未经 `entries()` 直接读取时按需建立。
+    index_built: bool,
 }
 
 impl TarReader {
@@ -33,7 +41,12 @@ impl TarReader {
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
         let mut file = File::open(path).map_err(io_error)?;
         let encoding = detect_encoding(&mut file)?;
-        Ok(Self { file, encoding })
+        Ok(Self {
+            file,
+            encoding,
+            index: HashMap::new(),
+            index_built: false,
+        })
     }
 
     /// 返回打开时探测到的文件名编码。
@@ -43,10 +56,38 @@ impl TarReader {
 
     /// 把底层文件重置到归档起点。
     ///
-    /// TAR 无法随机寻址单个条目，每个操作都必须从头顺序扫描，因此复用同一个
-    /// 文件句柄前先回到位置 0。
+    /// `tar` crate 要求扫描前归档位于位置 0；读取单个条目则直接 seek 到缓存
+    /// 的数据偏移。
     fn rewind(&mut self) -> Result<(), ArchiveError> {
         self.file.seek(SeekFrom::Start(0)).map_err(io_error)?;
+        Ok(())
+    }
+
+    /// 扫描全部头部，只缓存可解析路径的数据位置。
+    ///
+    /// 供未先调用 `entries()` 的直接读取使用；非法路径被跳过，而不是让整个
+    /// 索引失败。
+    fn build_index(&mut self) -> Result<(), ArchiveError> {
+        let encoding = self.encoding;
+        self.rewind()?;
+        let mut archive = tar::Archive::new(&mut self.file);
+        let mut index = HashMap::new();
+        for entry in archive.entries_with_seek().map_err(tar_error)? {
+            let entry = entry.map_err(tar_error)?;
+            let decoded = decode_name(&entry.path_bytes(), encoding);
+            let is_dir = entry.header().entry_type().is_dir();
+            if is_dir && is_root_marker(&decoded) {
+                continue;
+            }
+            if let Ok(path) = ArcPath::parse(&decoded) {
+                index
+                    .entry(path)
+                    .or_insert((entry.raw_file_position(), entry.size()));
+            }
+        }
+        drop(archive);
+        self.index = index;
+        self.index_built = true;
         Ok(())
     }
 }
@@ -57,7 +98,10 @@ impl ArchiveReader for TarReader {
         self.rewind()?;
         let mut archive = tar::Archive::new(&mut self.file);
         let mut entries = Vec::new();
-        for entry in archive.entries().map_err(tar_error)? {
+        let mut index = HashMap::new();
+        // `entries_with_seek` 用 seek 跳过条目数据，扫描头部时不再顺带读完整
+        // 个归档；同时缓存数据位置供后续随机读取。
+        for entry in archive.entries_with_seek().map_err(tar_error)? {
             let entry = entry.map_err(tar_error)?;
             let raw = entry.path_bytes();
             let decoded = decode_name(&raw, encoding);
@@ -72,6 +116,9 @@ impl ArchiveReader for TarReader {
                 ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
                     .with_entry(String::from_utf8_lossy(&raw).into_owned())
             })?;
+            index
+                .entry(path.clone())
+                .or_insert((entry.raw_file_position(), entry.size()));
             entries.push(Entry {
                 path,
                 size: entry.size(),
@@ -86,6 +133,9 @@ impl ArchiveReader for TarReader {
                 encrypted: false,
             });
         }
+        drop(archive);
+        self.index = index;
+        self.index_built = true;
         Ok(entries)
     }
 
@@ -94,44 +144,45 @@ impl ArchiveReader for TarReader {
         path: &ArcPath,
         out: &mut dyn std::io::Write,
     ) -> Result<(), ArchiveError> {
-        let encoding = self.encoding;
-        self.rewind()?;
-        let mut archive = tar::Archive::new(&mut self.file);
-        for entry in archive.entries().map_err(tar_error)? {
-            let mut entry = entry.map_err(tar_error)?;
-            let is_match = {
-                let decoded = decode_name(&entry.path_bytes(), encoding);
-                ArcPath::parse(&decoded).is_ok_and(|candidate| &candidate == path)
-            };
-            if !is_match {
-                continue;
-            }
-
-            // `tar` 在底层文件提前结束时只返回短读，不报错，因此额外核对
-            // 实际写出的字节数，把截断的数据归类为 Corrupt。
-            let expected = entry.size();
-            let mut written = 0u64;
-            let mut buffer = vec![0u8; READ_BUFFER];
-            loop {
-                match entry.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(read) => {
-                        out.write_all(&buffer[..read]).map_err(io_error)?;
-                        written += read as u64;
-                    }
-                    Err(error) => return Err(tar_error(error).with_entry(path.as_str())),
-                }
-            }
-            if written != expected {
-                return Err(ArchiveError::new(
-                    ErrorKind::Corrupt,
-                    format!("entry data truncated: expected {expected} bytes, read {written}"),
-                )
-                .with_entry(path.as_str()));
-            }
-            return Ok(());
+        if !self.index_built {
+            self.build_index()?;
         }
-        Err(ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str()))
+        let Some(&(offset, size)) = self.index.get(path) else {
+            return Err(
+                ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str())
+            );
+        };
+
+        // 直接 seek 到数据区并读满声明长度；底层文件提前结束时得到短读，
+        // 同样归类为 Corrupt。
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|error| io_error(error).with_entry(path.as_str()))?;
+        let mut remaining = size;
+        let mut written = 0u64;
+        let mut buffer = vec![0u8; READ_BUFFER];
+        while remaining > 0 {
+            let want = remaining.min(READ_BUFFER as u64) as usize;
+            let read = self
+                .file
+                .read(&mut buffer[..want])
+                .map_err(|error| io_error(error).with_entry(path.as_str()))?;
+            if read == 0 {
+                break;
+            }
+            out.write_all(&buffer[..read])
+                .map_err(|error| io_error(error).with_entry(path.as_str()))?;
+            written += read as u64;
+            remaining -= read as u64;
+        }
+        if written != size {
+            return Err(ArchiveError::new(
+                ErrorKind::Corrupt,
+                format!("entry data truncated: expected {size} bytes, read {written}"),
+            )
+            .with_entry(path.as_str()));
+        }
+        Ok(())
     }
 
     fn read_entry_bytes(&mut self, path: &ArcPath) -> Result<Vec<u8>, ArchiveError> {
@@ -155,7 +206,7 @@ fn detect_encoding(file: &mut File) -> Result<Encoding, ArchiveError> {
     file.seek(SeekFrom::Start(0)).map_err(io_error)?;
     let mut archive = tar::Archive::new(file);
     let mut names = Vec::new();
-    for entry in archive.entries().map_err(tar_error)? {
+    for entry in archive.entries_with_seek().map_err(tar_error)? {
         let entry = entry.map_err(tar_error)?;
         names.push(entry.path_bytes().into_owned());
     }
@@ -260,6 +311,28 @@ mod tests {
                 .unwrap(),
             b"hello"
         );
+    }
+
+    #[test]
+    fn reads_every_entry_including_large_ones_after_indexing() {
+        let big = vec![b'z'; 1024 * 1024];
+        let f = write_tar(&[
+            ("first.txt", b"first"),
+            ("big.bin", big.as_slice()),
+            ("tail.txt", b"tail"),
+        ]);
+        let mut r = TarReader::open(f.path()).unwrap();
+        let entries = r.entries().unwrap();
+        assert_eq!(entries.len(), 3);
+
+        for (name, expected) in [
+            ("first.txt", b"first".as_slice()),
+            ("big.bin", big.as_slice()),
+            ("tail.txt", b"tail".as_slice()),
+        ] {
+            let path = ArcPath::parse(name).unwrap();
+            assert_eq!(r.read_entry_bytes(&path).unwrap(), expected, "{name}");
+        }
     }
 
     #[test]
