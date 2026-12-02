@@ -26,9 +26,15 @@
   flex: none;
   align-items: center;
   height: var(--zx-titlebar-h);
+  /* 顶部 8px 留给缩放手柄，按钮与拖拽区从手柄下方开始。 */
+  padding-top: var(--zx-resize-grip);
   border-bottom: 1px solid var(--zx-border);
   background: var(--zx-panel);
   user-select: none;
+}
+
+.zx-titlebar--maximized {
+  padding-top: 0;
 }
 
 .zx-titlebar__brand {
@@ -68,6 +74,10 @@
   align-self: stretch;
   /* 让关闭按钮避开右上角 / 右侧缩放手柄。 */
   padding-right: var(--zx-resize-grip);
+}
+
+.zx-titlebar--maximized .zx-titlebar__controls {
+  padding-right: 0;
 }
 
 .zx-titlebar__btn {
@@ -518,7 +528,8 @@
 .zx-tree {
   flex: none;
   width: 220px;
-  padding: 6px;
+  /* 左侧多留 8px，避免缩放手柄盖住展开箭头。 */
+  padding: 6px 6px 6px calc(6px + var(--zx-resize-grip));
   overflow-y: auto;
   border-right: 1px solid var(--zx-border);
   background: var(--zx-panel);
@@ -769,6 +780,11 @@
   padding: 24px;
   background: var(--zx-overlay);
   backdrop-filter: blur(2px);
+}
+
+/* 关闭确认可能叠在解压进度对话框之上。 */
+.zx-modal--top {
+  z-index: 50;
 }
 
 .zx-dialog {

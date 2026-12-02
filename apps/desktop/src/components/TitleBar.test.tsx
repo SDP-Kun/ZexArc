@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "../i18n";
-import { ResizeHandles, TitleBar } from "./TitleBar";
+import { TitleBar } from "./TitleBar";
 
 const windowMock = vi.hoisted(() => ({
   minimize: vi.fn(),
@@ -11,6 +11,7 @@ const windowMock = vi.hoisted(() => ({
   startResizeDragging: vi.fn(),
   isMaximized: vi.fn(),
   onResized: vi.fn(),
+  onCloseRequested: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/window", () => ({
@@ -25,6 +26,7 @@ beforeEach(async () => {
   windowMock.startResizeDragging.mockResolvedValue(undefined);
   windowMock.isMaximized.mockResolvedValue(false);
   windowMock.onResized.mockResolvedValue(() => undefined);
+  windowMock.onCloseRequested.mockResolvedValue(() => undefined);
   await i18n.changeLanguage("en");
 });
 
@@ -77,14 +79,18 @@ describe("TitleBar window controls", () => {
     expect(windowMock.close).toHaveBeenCalledTimes(1);
   });
 
-  it("shows Restore when the window is already maximized", async () => {
+  it("shows Restore and hides resize handles when maximized", async () => {
     windowMock.isMaximized.mockResolvedValue(true);
-
-    render(<TitleBar archivePath={null} />);
+    const { container } = render(<TitleBar archivePath={null} />);
 
     expect(
       await screen.findByRole("button", { name: "Restore" }),
     ).toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(container.querySelectorAll("[data-resize-direction]")).toHaveLength(
+        0,
+      );
+    });
   });
 
   it("toggles maximize when the drag region is double-clicked", () => {
@@ -98,12 +104,7 @@ describe("TitleBar window controls", () => {
   });
 
   it("starts a resize drag from each of the eight handles", () => {
-    const { container } = render(
-      <>
-        <TitleBar archivePath={null} />
-        <ResizeHandles />
-      </>,
-    );
+    const { container } = render(<TitleBar archivePath={null} />);
     const handles = container.querySelectorAll("[data-resize-direction]");
 
     expect(handles).toHaveLength(8);
@@ -135,6 +136,24 @@ describe("TitleBar close confirmation", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(onCancelRunning).not.toHaveBeenCalled();
+    expect(windowMock.close).not.toHaveBeenCalled();
+  });
+
+  it("intercepts an operating-system close request while running", async () => {
+    render(<TitleBar archivePath={null} running onCancelRunning={() => undefined} />);
+
+    await vi.waitFor(() =>
+      expect(windowMock.onCloseRequested).toHaveBeenCalled(),
+    );
+    const handler = windowMock.onCloseRequested.mock.calls[0]?.[0] as (
+      event: { preventDefault: () => void },
+    ) => void;
+    const event = { preventDefault: vi.fn() };
+
+    act(() => handler(event));
+
+    expect(event.preventDefault).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(windowMock.close).not.toHaveBeenCalled();
   });
 

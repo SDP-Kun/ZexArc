@@ -6,7 +6,7 @@ import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { SettingsView } from "./components/SettingsView";
 import { StatusBar } from "./components/StatusBar";
-import { ResizeHandles, TitleBar } from "./components/TitleBar";
+import { TitleBar } from "./components/TitleBar";
 import { Toolbar } from "./components/Toolbar";
 import { useT } from "./i18n";
 import {
@@ -254,7 +254,6 @@ export default function App() {
           onCancel={() => setPendingExecutable(null)}
         />
       )}
-      <ResizeHandles />
     </div>
   );
 }

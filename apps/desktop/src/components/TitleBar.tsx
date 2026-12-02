@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useT } from "../i18n";
 import { appWindow } from "../lib/window";
@@ -143,6 +143,12 @@ export function TitleBar({
   const t = useT();
   const [maximized, setMaximized] = useState(false);
   const [confirmingClose, setConfirmingClose] = useState(false);
+  const runningRef = useRef(running);
+  const closingRef = useRef(false);
+
+  useEffect(() => {
+    runningRef.current = running;
+  }, [running]);
 
   useEffect(() => {
     const win = appWindow();
@@ -151,7 +157,19 @@ export function TitleBar({
     }
 
     let disposed = false;
-    let unlisten: (() => void) | undefined;
+    const unlisteners: (() => void)[] = [];
+
+    const track = (subscription: Promise<() => void>) => {
+      void subscription
+        .then((stop) => {
+          if (disposed) {
+            stop();
+          } else {
+            unlisteners.push(stop);
+          }
+        })
+        .catch(() => undefined);
+    };
 
     const sync = () => {
       void win
@@ -165,20 +183,25 @@ export function TitleBar({
     };
 
     sync();
-    void win
-      .onResized(sync)
-      .then((stop) => {
-        if (disposed) {
-          stop();
-        } else {
-          unlisten = stop;
+    track(win.onResized(sync));
+    // 无边框窗口没有原生标题栏，Alt+F4 / 任务栏关闭同样走确认流程。
+    track(
+      win.onCloseRequested((event) => {
+        if (closingRef.current) {
+          return;
         }
-      })
-      .catch(() => undefined);
+        if (runningRef.current) {
+          event.preventDefault();
+          setConfirmingClose(true);
+        }
+      }),
+    );
 
     return () => {
       disposed = true;
-      unlisten?.();
+      for (const stop of unlisteners) {
+        stop();
+      }
     };
   }, []);
 
@@ -204,6 +227,7 @@ export function TitleBar({
 
   const confirmClose = async () => {
     setConfirmingClose(false);
+    closingRef.current = true;
     try {
       await onCancelRunning?.();
     } finally {
@@ -213,7 +237,9 @@ export function TitleBar({
 
   return (
     <>
-      <header className="zx-titlebar">
+      <header
+        className={`zx-titlebar${maximized ? " zx-titlebar--maximized" : ""}`}
+      >
         <div className="zx-titlebar__brand">
           <img
             className="zx-titlebar__icon"
@@ -277,7 +303,7 @@ export function TitleBar({
       </header>
 
       {confirmingClose && (
-        <div className="zx-modal" role="presentation">
+        <div className="zx-modal zx-modal--top" role="presentation">
           <section
             className="zx-dialog"
             role="dialog"
@@ -309,6 +335,9 @@ export function TitleBar({
           </section>
         </div>
       )}
+
+      {/* 最大化时不需要（也不应该）从边缘拖拽缩放。 */}
+      {!maximized && <ResizeHandles />}
     </>
   );
 }
