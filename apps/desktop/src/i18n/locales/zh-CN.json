@@ -3,10 +3,14 @@
     "open": "打开",
     "extract": "解压到…",
     "cancel": "取消",
-    "retry": "重试"
+    "retry": "重试",
+    "close": "关闭"
   },
   "archive": {
     "empty": "拖入一个压缩包，或点「打开」",
+    "loading": "正在读取压缩包…",
+    "openTitle": "打开压缩包",
+    "filterArchives": "压缩包",
     "entries": "{{count}} 个项目",
     "entries_one": "{{count}} 个项目",
     "entries_other": "{{count}} 个项目",
@@ -20,6 +24,16 @@
     "encrypted": "已加密",
     "totalSize": "共 {{size}}",
     "totalCompressed": "压缩后 {{size}}"
+  },
+  "progress": {
+    "extracting": "正在解压…",
+    "done": "解压完成",
+    "doneHint": "文件已解压到目标文件夹",
+    "failed": "解压失败",
+    "openFolder": "打开文件夹",
+    "chooseDestination": "选择解压目标文件夹",
+    "speed": "{{speed}}/秒",
+    "label": "解压进度"
   },
   "settings": {
     "theme": "主题",

@@ -8,7 +8,13 @@ import zhCN from "./locales/zh-CN.json";
 export const SUPPORTED_LANGUAGES = ["zh-CN", "en"] as const;
 export type SupportedLanguage = (typeof SUPPORTED_LANGUAGES)[number];
 
-export const NAMESPACES = ["common", "archive", "settings", "errors"] as const;
+export const NAMESPACES = [
+  "common",
+  "archive",
+  "progress",
+  "settings",
+  "errors",
+] as const;
 
 const FALLBACK_LANGUAGE: SupportedLanguage = "en";
 const LANGUAGE_STORAGE_KEY = "zx.lang";

@@ -147,6 +147,51 @@ pub fn cancel_extract(state: tauri::State<'_, AppState>) -> Result<(), String> {
     Ok(())
 }
 
+/// 在系统文件管理器中打开目录；仅接受已存在的目录。
+#[tauri::command]
+pub fn open_folder(path: String) -> Result<(), ArchiveErrorDto> {
+    let dir = Path::new(&path);
+    if !dir.is_dir() {
+        return Err(ArchiveErrorDto {
+            kind: "Io".to_owned(),
+            entry: Some(path),
+        });
+    }
+
+    open_in_file_manager(dir).map_err(|error| {
+        eprintln!("zex-arch: failed to open folder {path}: {error}");
+        ArchiveErrorDto {
+            kind: "Io".to_owned(),
+            entry: None,
+        }
+    })
+}
+
+/// 调用各平台默认的文件管理器。
+#[cfg(target_os = "windows")]
+fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("explorer")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(target_os = "macos")]
+fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn open_in_file_manager(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
 /// 在阻塞线程中执行解压，进度经事件推送给前端。
 fn run_extract(
     app: &AppHandle,
@@ -244,5 +289,21 @@ impl ProgressSink for ProgressReporter {
 
     fn on_done(&self) {
         self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_folder_rejects_missing_directory_with_machine_readable_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing").display().to_string();
+
+        let error = open_folder(missing.clone()).unwrap_err();
+
+        assert_eq!(error.kind, "Io");
+        assert_eq!(error.entry.as_deref(), Some(missing.as_str()));
     }
 }

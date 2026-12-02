@@ -14,6 +14,7 @@ serde.workspace = true
 serde_json.workspace = true
 zex-core.workspace = true
 zex-formats.workspace = true
+tauri-plugin-dialog = "2"
 
 [dev-dependencies]
 zip.workspace = true

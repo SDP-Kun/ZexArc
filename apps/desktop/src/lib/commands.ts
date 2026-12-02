@@ -1,0 +1,204 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
+
+import type { ArchiveErrorDto, Entry } from "./types";
+
+/** 解压进度事件名，与 Rust 侧 `commands::EVENT_PROGRESS` 保持一致。 */
+export const EXTRACT_PROGRESS_EVENT = "extract://progress";
+
+/** 拖放事件名，由 Tauri 在文件落进窗口时发出。 */
+export const DRAG_DROP_EVENT = "tauri://drag-drop";
+
+/** P0 支持直接打开的归档扩展名。 */
+const SUPPORTED_EXTENSIONS = [".zip", ".tar"] as const;
+
+/** `list_entries` 的返回值。 */
+export interface ArchiveListing {
+  /** 归档文件路径（后端原样回显）。 */
+  path: string;
+  /** `"zip"` 或 `"tar"`。 */
+  format: string;
+  /** 文件名编码标识，如 `"utf-8"`、`"gbk"`。 */
+  encoding: string;
+  entries: Entry[];
+}
+
+/** `extract_archive` 的请求体。 */
+export interface ExtractRequest {
+  /** 解压目标目录。 */
+  dest: string;
+  /** 目标已存在时的策略；P0 固定覆盖。 */
+  conflict?: "overwrite" | "skip";
+}
+
+/** `extract_archive` 的返回值。 */
+export interface ExtractReport {
+  written: number;
+  skipped: number;
+  bytes: number;
+  renamed: [string, string][];
+}
+
+/** `extract://progress` 的事件载荷。 */
+export interface ExtractProgressEvent {
+  done: number;
+  total: number;
+  current: string;
+}
+
+/** `tauri://drag-drop` 的事件载荷。 */
+export interface DragDropEvent {
+  paths: string[];
+  position: { x: number; y: number };
+}
+
+/**
+ * 命令层错误。
+ *
+ * Rust 只返回 `{ kind, entry }`；如果未来带上 `detail`，也只写 console，
+ * 不进入界面状态。
+ */
+export class ArchiveError extends Error {
+  readonly kind: string;
+  readonly entry: string | null;
+
+  constructor(dto: ArchiveErrorDto) {
+    super(`archive error: ${dto.kind}`);
+    this.name = "ArchiveError";
+    this.kind = dto.kind;
+    this.entry = dto.entry;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+/**
+ * 把任意命令失败归一化为 [`ArchiveError`]。
+ *
+ * `detail` 只进 console；未知形状按 `Io` 处理，界面始终能拿到
+ * `errors.<kind>` 可查的稳定 kind。
+ */
+export function toArchiveError(value: unknown): ArchiveError {
+  if (value instanceof ArchiveError) {
+    return value;
+  }
+
+  if (isRecord(value) && typeof value.kind === "string") {
+    const dto: ArchiveErrorDto = {
+      kind: value.kind,
+      entry: typeof value.entry === "string" ? value.entry : null,
+    };
+    const detail = typeof value.detail === "string" ? value.detail : undefined;
+    console.error("zex-arch: command failed", dto.kind, dto.entry, detail);
+    return new ArchiveError(dto);
+  }
+
+  console.error("zex-arch: unexpected command failure", value);
+  return new ArchiveError({ kind: "Io", entry: null });
+}
+
+/** 取可放进 store 的错误 DTO；`detail` 不会出现在返回值里。 */
+export function toArchiveErrorDto(value: unknown): ArchiveErrorDto {
+  const error = toArchiveError(value);
+  return { kind: error.kind, entry: error.entry };
+}
+
+async function invokeCommand<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  try {
+    return await invoke<T>(command, args);
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
+/** 打开归档并列出条目。 */
+export function listEntries(path: string): Promise<ArchiveListing> {
+  return invokeCommand<ArchiveListing>("list_entries", { path });
+}
+
+/** 解压当前归档到 `request.dest`。 */
+export function extractArchive(
+  path: string,
+  request: ExtractRequest,
+): Promise<ExtractReport> {
+  return invokeCommand<ExtractReport>("extract_archive", { path, request });
+}
+
+/** 请求取消正在执行的解压任务；没有任务时后端无副作用。 */
+export async function cancelExtract(): Promise<void> {
+  try {
+    await invoke("cancel_extract");
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
+/** 订阅解压进度；返回取消订阅函数。 */
+export function onExtractProgress(
+  handler: (event: ExtractProgressEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<ExtractProgressEvent>(EXTRACT_PROGRESS_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+/** 在系统文件管理器中打开解压目标目录。 */
+export async function openFolder(path: string): Promise<void> {
+  try {
+    await invoke("open_folder", { path });
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
+/** 路径是否属于 P0 可直接打开的归档（大小写不敏感）。 */
+export function isSupportedArchivePath(path: string): boolean {
+  const lower = path.toLowerCase();
+  return SUPPORTED_EXTENSIONS.some((extension) => lower.endsWith(extension));
+}
+
+/** 取拖放文件列表中第一个支持的归档路径。 */
+export function firstSupportedArchivePath(
+  paths: readonly string[],
+): string | null {
+  return paths.find(isSupportedArchivePath) ?? null;
+}
+
+/** 订阅文件拖放；返回取消订阅函数。 */
+export function onDragDrop(
+  handler: (event: DragDropEvent) => void,
+): Promise<UnlistenFn> {
+  return listen<DragDropEvent>(DRAG_DROP_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+/** 弹出系统文件选择器；取消时返回 null。 */
+export async function pickArchive(
+  title: string,
+  filterName: string,
+): Promise<string | null> {
+  const selected = await open({
+    title,
+    multiple: false,
+    directory: false,
+    filters: [{ name: filterName, extensions: ["zip", "tar"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+/** 弹出系统目录选择器；取消时返回 null。 */
+export async function pickDirectory(title: string): Promise<string | null> {
+  const selected = await open({
+    title,
+    multiple: false,
+    directory: true,
+  });
+  return typeof selected === "string" ? selected : null;
+}

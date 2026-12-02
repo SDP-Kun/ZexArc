@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Main window capability: core defaults include event listen/emit for extract progress.",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }

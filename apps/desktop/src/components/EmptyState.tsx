@@ -1,5 +1,12 @@
 import { useT } from "../i18n";
 
+interface EmptyStateProps {
+  /** 打开失败时的本地化文案；无错误时为 null。 */
+  error?: string | null;
+  /** 正在读取归档时替换主提示。 */
+  busy?: boolean;
+}
+
 function DropIcon() {
   return (
     <svg
@@ -21,7 +28,7 @@ function DropIcon() {
   );
 }
 
-export function EmptyState() {
+export function EmptyState({ error = null, busy = false }: EmptyStateProps) {
   const t = useT();
 
   return (
@@ -30,8 +37,15 @@ export function EmptyState() {
         <span className="zx-empty__icon" aria-hidden="true">
           <DropIcon />
         </span>
-        <p className="zx-empty__title">{t("archive.empty")}</p>
+        <p className="zx-empty__title">
+          {busy ? t("archive.loading") : t("archive.empty")}
+        </p>
         <p className="zx-empty__hint">{t("archive.formatsHint")}</p>
+        {error !== null && (
+          <p className="zx-empty__error" role="alert">
+            {error}
+          </p>
+        )}
       </div>
     </section>
   );

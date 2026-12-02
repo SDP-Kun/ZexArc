@@ -12,11 +12,13 @@ pub use commands::AppState;
 /// 启动 ZexArch 桌面应用。
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(commands::AppState::default())
         .invoke_handler(tauri::generate_handler![
             commands::list_entries,
             commands::extract_archive,
-            commands::cancel_extract
+            commands::cancel_extract,
+            commands::open_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

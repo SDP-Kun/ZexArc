@@ -4,7 +4,9 @@ import i18n, { useT } from "../i18n";
 import { useTheme, type ThemeMode } from "../theme/ThemeProvider";
 
 interface ToolbarProps {
-  /** 已打开归档时才允许解压；Task 12 会把动作接上。 */
+  /** 打开动作是否可用；读取或解压期间禁用。 */
+  canOpen?: boolean;
+  /** 已打开归档且没有任务在跑时才允许解压。 */
   canExtract?: boolean;
   onOpen?: () => void;
   onExtract?: () => void;
@@ -123,6 +125,7 @@ function MoonIcon() {
 }
 
 export function Toolbar({
+  canOpen = true,
   canExtract = false,
   onOpen,
   onExtract,
@@ -151,7 +154,12 @@ export function Toolbar({
       </div>
 
       <div className="zx-toolbar__actions">
-        <button type="button" className="zx-button" onClick={onOpen}>
+        <button
+          type="button"
+          className="zx-button"
+          onClick={onOpen}
+          disabled={!canOpen}
+        >
           <OpenIcon />
           {t("common.open")}
         </button>

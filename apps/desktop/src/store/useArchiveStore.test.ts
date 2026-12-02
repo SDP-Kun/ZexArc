@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import type { Entry } from "../lib/types";
+
+const { invokeMock, listenMock } = vi.hoisted(() => ({
+  invokeMock: vi.fn(),
+  listenMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
+
+import { useArchiveStore } from "./useArchiveStore";
+
+const ENTRY: Entry = {
+  path: "nested/中文.txt",
+  size: 5,
+  compressed: 3,
+  mtime: 1_764_500_000,
+  is_dir: false,
+  encrypted: false,
+};
+
+const LISTING = {
+  path: "C:\\archives\\sample.zip",
+  format: "zip",
+  encoding: "utf-8",
+  entries: [ENTRY],
+};
+
+interface ProgressPayload {
+  done: number;
+  total: number;
+  current: string;
+}
+
+type ProgressHandler = (event: {
+  event: string;
+  id: number;
+  payload: ProgressPayload;
+}) => void;
+
+function resetStore(): void {
+  useArchiveStore.setState({
+    entries: [],
+    status: "idle",
+    error: null,
+    archivePath: null,
+    format: null,
+    progress: null,
+    task: null,
+  });
+}
+
+beforeEach(() => {
+  invokeMock.mockReset();
+  listenMock.mockReset();
+  listenMock.mockResolvedValue(vi.fn());
+  resetStore();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  resetStore();
+});
+
+describe("openArchive", () => {
+  it("fills entries and format after a successful open", async () => {
+    invokeMock.mockResolvedValueOnce(LISTING);
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+
+    expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+      path: LISTING.path,
+    });
+
+    const state = useArchiveStore.getState();
+    expect(state.entries).toEqual([ENTRY]);
+    expect(state.format).toBe("zip");
+    expect(state.status).toBe("ready");
+    expect(state.error).toBeNull();
+  });
+
+  it("keeps entries empty and reports Corrupt when the archive is broken", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    invokeMock.mockRejectedValueOnce({ kind: "Corrupt", entry: "bad.txt" });
+
+    await useArchiveStore.getState().openArchive("C:\\archives\\broken.zip");
+
+    const state = useArchiveStore.getState();
+    expect(state.error?.kind).toBe("Corrupt");
+    expect(state.entries).toEqual([]);
+    expect(state.status).toBe("error");
+    expect(consoleError).toHaveBeenCalled();
+  });
+});
+
+describe("extractTo", () => {
+  it("stores the latest progress event", async () => {
+    let handler: ProgressHandler | undefined;
+    listenMock.mockImplementation(
+      async (_event: string, callback: ProgressHandler) => {
+        handler = callback;
+        return vi.fn();
+      },
+    );
+
+    let resolveExtract: (value: { written: number; skipped: number; bytes: number; renamed: [] }) => void =
+      () => undefined;
+    const pending = new Promise<{
+      written: number;
+      skipped: number;
+      bytes: number;
+      renamed: [];
+    }>((resolve) => {
+      resolveExtract = resolve;
+    });
+
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return pending;
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    const extraction = useArchiveStore.getState().extractTo("D:\\output");
+
+    await vi.waitFor(() => expect(handler).toBeDefined());
+    handler?.({
+      event: "extract://progress",
+      id: 1,
+      payload: { done: 5, total: 10, current: "nested/中文.txt" },
+    });
+
+    expect(useArchiveStore.getState().progress).toEqual({ done: 5, total: 10 });
+
+    resolveExtract({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+    await extraction;
+  });
+});
+
+describe("cancel", () => {
+  it("asks the backend to cancel and returns to the ready state", async () => {
+    let handler: ProgressHandler | undefined;
+    listenMock.mockImplementation(
+      async (_event: string, callback: ProgressHandler) => {
+        handler = callback;
+        return vi.fn();
+      },
+    );
+
+    let rejectExtract: (reason: unknown) => void = () => undefined;
+    const pending = new Promise((_resolve, reject) => {
+      rejectExtract = reject;
+    });
+
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return pending;
+      }
+      if (command === "cancel_extract") {
+        return Promise.resolve();
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    const extraction = useArchiveStore.getState().extractTo("D:\\output");
+    await vi.waitFor(() => expect(handler).toBeDefined());
+
+    await useArchiveStore.getState().cancel();
+
+    expect(invokeMock).toHaveBeenCalledWith("cancel_extract");
+    const state = useArchiveStore.getState();
+    expect(state.status).toBe("ready");
+    expect(state.progress).toBeNull();
+    expect(state.task).toBeNull();
+
+    // The in-flight command still rejects with `Cancelled`; the store must not
+    // turn a user-initiated cancel into an error dialog.
+    rejectExtract({ kind: "Cancelled", entry: null });
+    await extraction;
+    expect(useArchiveStore.getState().error).toBeNull();
+    expect(useArchiveStore.getState().task).toBeNull();
+  });
+});

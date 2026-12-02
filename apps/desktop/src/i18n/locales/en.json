@@ -3,10 +3,14 @@
     "open": "Open",
     "extract": "Extract to…",
     "cancel": "Cancel",
-    "retry": "Retry"
+    "retry": "Retry",
+    "close": "Close"
   },
   "archive": {
     "empty": "Drop an archive here, or click “Open”",
+    "loading": "Opening archive…",
+    "openTitle": "Open archive",
+    "filterArchives": "Archives",
     "entries": "{{count}} items",
     "entries_one": "{{count}} item",
     "entries_other": "{{count}} items",
@@ -20,6 +24,16 @@
     "encrypted": "Encrypted",
     "totalSize": "{{size}} total",
     "totalCompressed": "{{size}} compressed"
+  },
+  "progress": {
+    "extracting": "Extracting…",
+    "done": "Extraction complete",
+    "doneHint": "Files were extracted to the destination folder",
+    "failed": "Extraction failed",
+    "openFolder": "Open folder",
+    "chooseDestination": "Choose extraction folder",
+    "speed": "{{speed}}/s",
+    "label": "Extraction progress"
   },
   "settings": {
     "theme": "Theme",
