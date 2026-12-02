@@ -11,4 +11,4 @@ pub mod reader;
 pub use entry::{Entry, MtimeKind};
 pub use error::{ArchiveError, ErrorKind};
 pub use path::{ArcPath, PathError};
-pub use reader::ArchiveReader;
+pub use reader::{ArchiveReader, EntrySink, SinkWriter};

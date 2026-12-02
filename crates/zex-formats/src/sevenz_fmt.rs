@@ -23,7 +23,8 @@ use zex_core::encoding::{guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
-use zex_core::reader::ArchiveReader;
+use zex_core::progress::CancelToken;
+use zex_core::reader::{ArchiveReader, EntrySink, SinkWriter};
 use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
@@ -63,6 +64,25 @@ struct RawEntry {
     block: Option<usize>,
     /// 条目所在的块是否使用 AES 加密。
     encrypted: bool,
+}
+
+impl RawEntry {
+    /// 把缓存的元数据转换为对外条目；路径不安全时返回 `UnsafePath`。
+    fn to_entry(&self) -> Result<Entry, ArchiveError> {
+        let path = ArcPath::parse(&self.name).map_err(|error| {
+            ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+                .with_entry(self.name.clone())
+        })?;
+        Ok(Entry {
+            path,
+            size: self.size,
+            compressed: self.compressed,
+            mtime: self.mtime,
+            mtime_kind: MtimeKind::Unix,
+            is_dir: self.is_dir,
+            encrypted: self.encrypted,
+        })
+    }
 }
 
 /// 基于 `sevenz-rust2` 的 7z 读取器。
@@ -162,24 +182,7 @@ impl SevenZReader {
 
 impl ArchiveReader for SevenZReader {
     fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
-        self.files
-            .iter()
-            .map(|raw| {
-                let path = ArcPath::parse(&raw.name).map_err(|error| {
-                    ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
-                        .with_entry(raw.name.clone())
-                })?;
-                Ok(Entry {
-                    path,
-                    size: raw.size,
-                    compressed: raw.compressed,
-                    mtime: raw.mtime,
-                    mtime_kind: MtimeKind::Unix,
-                    is_dir: raw.is_dir,
-                    encrypted: raw.encrypted,
-                })
-            })
-            .collect()
+        self.files.iter().map(RawEntry::to_entry).collect()
     }
 
     fn read_entry(
@@ -280,6 +283,216 @@ impl ArchiveReader for SevenZReader {
         self.read_entry(path, &mut bytes)?;
         Ok(bytes)
     }
+
+    fn supports_stream_entries(&self) -> bool {
+        true
+    }
+
+    /// 按块（folder）解码：每个块只构建一次解码器，块内条目顺序写入 sink。
+    ///
+    /// 固体归档的全部条目通常共享一个块，因此全量解压由“每条目重开归档并
+    /// 从块首排空”的 O(N²) 变为一次解码。没有请求条目的块直接跳过，不构建
+    /// 解码器。
+    fn stream_entries(
+        &mut self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        let (mut source, archive) = open_archive(&self.path)?;
+        if archive.files.len() != self.files.len() {
+            return Err(archive_changed());
+        }
+        let password = Password::empty();
+        let mut position = 0usize;
+
+        while position < self.files.len() {
+            cancel.check()?;
+            let raw = &self.files[position];
+            let Some(block_index) = raw.block else {
+                // 没有内容流（目录 / 空文件）。带内容流却没有块属于头部异常。
+                let entry = raw.to_entry()?;
+                if raw.has_stream {
+                    return Err(ArchiveError::new(
+                        ErrorKind::Corrupt,
+                        "entry has no associated block",
+                    )
+                    .with_entry(entry.path.as_str()));
+                }
+                if sink.wants_entry(&entry) {
+                    sink.begin_entry(&entry)?;
+                    sink.end_entry()?;
+                }
+                position += 1;
+                continue;
+            };
+
+            // 同一块的文件在元数据中连续排列；块内空条目也算在块内。
+            let start = position;
+            let mut end = position + 1;
+            while end < self.files.len() && self.files[end].block == Some(block_index) {
+                end += 1;
+            }
+
+            let fresh_start = *archive
+                .stream_map
+                .block_first_file_index
+                .get(block_index)
+                .ok_or_else(archive_changed)?;
+            if fresh_start != start {
+                return Err(archive_changed());
+            }
+
+            let mut any_wanted = false;
+            for raw in &self.files[start..end] {
+                if sink.wants_entry(&raw.to_entry()?) {
+                    any_wanted = true;
+                    break;
+                }
+            }
+
+            if any_wanted {
+                if block_is_encrypted(&archive, block_index) {
+                    // 内容加密的块无法用空密码解码；逐个请求的条目在开始后
+                    // 返回 PasswordRequired，与逐条 read_entry 的行为一致。
+                    for raw in &self.files[start..end] {
+                        cancel.check()?;
+                        let entry = raw.to_entry()?;
+                        if !sink.wants_entry(&entry) {
+                            continue;
+                        }
+                        sink.begin_entry(&entry)?;
+                        if raw.has_stream {
+                            return Err(ArchiveError::new(
+                                ErrorKind::PasswordRequired,
+                                "encrypted entry",
+                            )
+                            .with_entry(entry.path.as_str()));
+                        }
+                        sink.end_entry()?;
+                    }
+                } else {
+                    validate_block(&archive, block_index)
+                        .map_err(|error| error.with_entry(self.files[start].name.clone()))?;
+                    let decoder = BlockDecoder::new_with_memory_limit(
+                        1,
+                        MAX_DECODER_MEMORY_KB,
+                        block_index,
+                        &archive,
+                        &password,
+                        &mut source,
+                    );
+
+                    let mut index_in_group = 0usize;
+                    let mut failure: Option<ArchiveError> = None;
+                    let result = decoder.for_each_entries(&mut |decoded, reader| {
+                        let current = start + index_in_group;
+                        index_in_group += 1;
+                        if current >= end {
+                            failure = Some(archive_changed());
+                            return Ok(false);
+                        }
+                        if let Err(error) = cancel.check() {
+                            failure = Some(error);
+                            return Ok(false);
+                        }
+
+                        let raw = &self.files[current];
+                        if decoded.name() != raw.name {
+                            failure = Some(archive_changed().with_entry(raw.name.clone()));
+                            return Ok(false);
+                        }
+                        let entry = match raw.to_entry() {
+                            Ok(entry) => entry,
+                            Err(error) => {
+                                failure = Some(error);
+                                return Ok(false);
+                            }
+                        };
+                        if !sink.wants_entry(&entry) {
+                            // 固体块内不能跳过前序数据；返回 true 让库把未读
+                            // 内容排空并继续下一个条目。
+                            return Ok(true);
+                        }
+                        if let Err(error) = sink.begin_entry(&entry) {
+                            failure = Some(error);
+                            return Ok(false);
+                        }
+
+                        let expected = raw.has_stream.then(|| decoded.size());
+                        let mut writer = SinkWriter::new(sink);
+                        let copy_result = std::io::copy(reader, &mut writer);
+                        let write_result = writer.finish();
+                        drop(writer);
+                        if let Err(error) = write_result {
+                            failure = Some(error);
+                            return Ok(false);
+                        }
+                        let written = match copy_result {
+                            Ok(written) => written,
+                            Err(error) => {
+                                failure =
+                                    Some(read_io_error(&error).with_entry(entry.path.as_str()));
+                                return Ok(false);
+                            }
+                        };
+                        if let Some(expected) = expected {
+                            if written != expected {
+                                failure = Some(
+                                    ArchiveError::new(
+                                        ErrorKind::Corrupt,
+                                        format!(
+                                            "entry data truncated: expected {expected} bytes, \
+                                             read {written}"
+                                        ),
+                                    )
+                                    .with_entry(entry.path.as_str()),
+                                );
+                                return Ok(false);
+                            }
+                        }
+                        if let Err(error) = sink.end_entry() {
+                            failure = Some(error);
+                            return Ok(false);
+                        }
+                        Ok(true)
+                    });
+
+                    if let Some(error) = failure {
+                        return Err(error);
+                    }
+                    result.map_err(|error| {
+                        read_error(error).with_entry(self.files[start].name.clone())
+                    })?;
+                    if index_in_group != end - start {
+                        return Err(ArchiveError::new(
+                            ErrorKind::Corrupt,
+                            "block entry count changed since the archive was opened",
+                        )
+                        .with_entry(self.files[start].name.clone()));
+                    }
+                }
+            }
+
+            position = end;
+        }
+
+        Ok(())
+    }
+}
+
+/// 打开后文件被替换或块布局改变时的统一错误。
+fn archive_changed() -> ArchiveError {
+    ArchiveError::new(ErrorKind::Corrupt, "archive changed since it was opened")
+}
+
+/// 判断指定块是否使用 AES 加密。
+fn block_is_encrypted(archive: &Archive, block_index: usize) -> bool {
+    archive.blocks.get(block_index).is_some_and(|block| {
+        block
+            .coders
+            .iter()
+            .any(|coder| coder.encoder_method_id() == EncoderMethod::ID_AES256_SHA256)
+    })
 }
 
 /// 打开归档：先做头部边界预校验，再交给依赖解析元数据。

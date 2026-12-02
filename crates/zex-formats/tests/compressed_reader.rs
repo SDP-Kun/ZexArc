@@ -3,8 +3,53 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use zex_core::encoding::Encoding;
-use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
+use zex_core::progress::CancelToken;
+use zex_core::{ArcPath, ArchiveReader, Entry, EntrySink, ErrorKind, MtimeKind};
 use zex_formats::compressed_fmt::CompressedReader;
+
+/// 记录每个条目及其完整内容；可选择在第一个条目结束后请求取消。
+#[derive(Default)]
+struct RecordingSink {
+    entries: Vec<(String, Vec<u8>)>,
+    current: String,
+    data: Vec<u8>,
+    cancel_after_first: Option<CancelToken>,
+}
+
+impl RecordingSink {
+    fn cancelling_after_first(token: CancelToken) -> Self {
+        Self {
+            cancel_after_first: Some(token),
+            ..Self::default()
+        }
+    }
+}
+
+impl EntrySink for RecordingSink {
+    fn begin_entry(&mut self, entry: &Entry) -> Result<(), zex_core::ArchiveError> {
+        self.current = entry.path.as_str().to_owned();
+        self.data.clear();
+        Ok(())
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), zex_core::ArchiveError> {
+        self.data.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn end_entry(&mut self) -> Result<(), zex_core::ArchiveError> {
+        self.entries.push((
+            std::mem::take(&mut self.current),
+            std::mem::take(&mut self.data),
+        ));
+        if self.entries.len() == 1 {
+            if let Some(token) = &self.cancel_after_first {
+                token.cancel();
+            }
+        }
+        Ok(())
+    }
+}
 
 /// 把 `bytes` 写入临时目录下名为 `name` 的文件，返回目录句柄与路径。
 ///
@@ -111,6 +156,68 @@ fn tar_gz_lists_inner_entries() {
             .read_entry_bytes(&ArcPath::parse("dir/b.txt").unwrap())
             .unwrap(),
         b"bbb"
+    );
+}
+
+#[test]
+fn tar_gz_stream_entries_visits_each_entry_once_in_order() {
+    let tar = make_tar(&[
+        ("first.txt", b"first"),
+        ("nested/second.bin", b"second"),
+        ("third.txt", b"third"),
+    ]);
+    let (_dir, path) = write_temp(&gzip(&tar), "three.tar.gz");
+
+    let mut reader = CompressedReader::open(&path).unwrap();
+    let mut sink = RecordingSink::default();
+    reader
+        .stream_entries(&mut sink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        sink.entries
+            .iter()
+            .map(|(path, data)| (path.as_str(), data.as_slice()))
+            .collect::<Vec<_>>(),
+        [
+            ("first.txt", b"first".as_slice()),
+            ("nested/second.bin", b"second".as_slice()),
+            ("third.txt", b"third".as_slice()),
+        ]
+    );
+}
+
+#[test]
+fn single_file_stream_entries_decodes_the_only_entry() {
+    let (_dir, path) = write_temp(&gzip(b"hello stream"), "sample.txt.gz");
+    let mut reader = CompressedReader::open(&path).unwrap();
+
+    let mut sink = RecordingSink::default();
+    reader
+        .stream_entries(&mut sink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        sink.entries,
+        vec![("sample.txt".to_string(), b"hello stream".to_vec())]
+    );
+}
+
+#[test]
+fn stream_entries_stops_after_cancellation() {
+    let tar = make_tar(&[("a.txt", b"aaa"), ("b.txt", b"bbb"), ("c.txt", b"ccc")]);
+    let (_dir, path) = write_temp(&gzip(&tar), "cancel.tar.gz");
+    let mut reader = CompressedReader::open(&path).unwrap();
+
+    let token = CancelToken::new();
+    let mut sink = RecordingSink::cancelling_after_first(token.clone());
+    let error = reader.stream_entries(&mut sink, &token).unwrap_err();
+
+    assert_eq!(error.kind, ErrorKind::Cancelled);
+    assert_eq!(
+        sink.entries,
+        vec![("a.txt".to_string(), b"aaa".to_vec())],
+        "entries after cancellation must not be written"
     );
 }
 

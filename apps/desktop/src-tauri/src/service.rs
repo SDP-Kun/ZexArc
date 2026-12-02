@@ -13,7 +13,8 @@ use zex_core::encoding::Encoding;
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
-use zex_core::reader::ArchiveReader;
+use zex_core::progress::CancelToken;
+use zex_core::reader::{ArchiveReader, EntrySink};
 use zex_core::Entry;
 use zex_formats::compressed_fmt::CompressedReader;
 use zex_formats::rar_fmt::RarReader;
@@ -109,6 +110,30 @@ impl ArchiveReader for OpenedArchive {
             Self::Compressed(reader, _) => reader.read_entry_bytes(path),
             Self::SevenZ(reader) => reader.read_entry_bytes(path),
             Self::Rar(reader) => reader.read_entry_bytes(path),
+        }
+    }
+
+    fn supports_stream_entries(&self) -> bool {
+        match self {
+            Self::Zip(reader) => reader.supports_stream_entries(),
+            Self::Tar(reader) => reader.supports_stream_entries(),
+            Self::Compressed(reader, _) => reader.supports_stream_entries(),
+            Self::SevenZ(reader) => reader.supports_stream_entries(),
+            Self::Rar(reader) => reader.supports_stream_entries(),
+        }
+    }
+
+    fn stream_entries(
+        &mut self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        match self {
+            Self::Zip(reader) => reader.stream_entries(sink, cancel),
+            Self::Tar(reader) => reader.stream_entries(sink, cancel),
+            Self::Compressed(reader, _) => reader.stream_entries(sink, cancel),
+            Self::SevenZ(reader) => reader.stream_entries(sink, cancel),
+            Self::Rar(reader) => reader.stream_entries(sink, cancel),
         }
     }
 }

@@ -3,8 +3,38 @@ use std::path::{Path, PathBuf};
 
 use zex_core::encoding::Encoding;
 use zex_core::limits::Limits;
-use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
+use zex_core::progress::CancelToken;
+use zex_core::{ArcPath, ArchiveReader, Entry, EntrySink, ErrorKind, MtimeKind};
 use zex_formats::rar_fmt::RarReader;
+
+/// 记录流式解压收到的条目与内容。
+#[derive(Default)]
+struct RecordingSink {
+    entries: Vec<(String, Vec<u8>)>,
+    current: String,
+    data: Vec<u8>,
+}
+
+impl EntrySink for RecordingSink {
+    fn begin_entry(&mut self, entry: &Entry) -> Result<(), zex_core::ArchiveError> {
+        self.current = entry.path.as_str().to_owned();
+        self.data.clear();
+        Ok(())
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), zex_core::ArchiveError> {
+        self.data.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn end_entry(&mut self) -> Result<(), zex_core::ArchiveError> {
+        self.entries.push((
+            std::mem::take(&mut self.current),
+            std::mem::take(&mut self.data),
+        ));
+        Ok(())
+    }
+}
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -91,6 +121,30 @@ fn reads_rar_entry_bytes() {
             .read_entry_bytes(&ArcPath::parse("中文名.txt").unwrap())
             .unwrap(),
         b"\xD6\xD0\xCE\xC4\xC4\xDA\xC8\xDD"
+    );
+}
+
+#[test]
+fn streams_rar_entries_in_member_order() {
+    let mut reader = RarReader::open(&fixture("sample.rar")).unwrap();
+    reader.entries().unwrap();
+
+    let mut sink = RecordingSink::default();
+    reader
+        .stream_entries(&mut sink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        sink.entries,
+        vec![
+            ("hello.txt".to_string(), b"hello rar".to_vec()),
+            ("nested/b.txt".to_string(), b"nested".to_vec()),
+            (
+                "中文名.txt".to_string(),
+                b"\xD6\xD0\xCE\xC4\xC4\xDA\xC8\xDD".to_vec()
+            ),
+            ("nested".to_string(), Vec::new()),
+        ]
     );
 }
 

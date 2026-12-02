@@ -17,7 +17,8 @@ use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
-use zex_core::reader::ArchiveReader;
+use zex_core::progress::CancelToken;
+use zex_core::reader::{ArchiveReader, EntrySink, SinkWriter};
 use zex_core::{Entry, MtimeKind};
 
 /// 流式读写时使用的缓冲区大小。
@@ -33,6 +34,12 @@ const XZ_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 /// TAR 的 `ustar` 签名在 512 字节头部中的偏移。
 const TAR_MAGIC_OFFSET: usize = 257;
 const TAR_MAGIC: &[u8] = b"ustar";
+
+#[cfg(test)]
+thread_local! {
+    /// 测试用：`Codec::decoder` 打开源文件的次数，用于断言单遍解压。
+    static DECODER_OPENS: Cell<usize> = const { Cell::new(0) };
+}
 
 /// 外层压缩算法。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +67,8 @@ impl Codec {
     /// 各 `read::*Decoder` 自己会在底层文件外再包一层 `BufReader`，因此这里
     /// 直接传入 [`File`]。
     fn decoder(self, path: &Path) -> Result<Box<dyn Read>, ArchiveError> {
+        #[cfg(test)]
+        DECODER_OPENS.with(|opens| opens.set(opens.get() + 1));
         let file = File::open(path).map_err(io_error)?;
         Ok(match self {
             // 多成员解码器与常见 gzip / bzip2 工具产出的级联流兼容。
@@ -210,6 +219,84 @@ impl CompressedReader {
         }
         Err(not_found(path))
     }
+
+    /// TAR 链：一次解码顺序写出全部请求的条目。
+    ///
+    /// 压缩流不可 seek，未请求的条目仍会被读取器跳过（`tar` 迭代器在前进时
+    /// 排空数据），但整个解压流只打开、只解码一遍。
+    fn stream_tar(
+        &self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        let decoder = self.codec.decoder(&self.path)?;
+        let mut archive = tar::Archive::new(decoder);
+        for entry in archive.entries().map_err(tar_error)? {
+            cancel.check()?;
+            let mut entry = entry.map_err(tar_error)?;
+            let raw = entry.path_bytes();
+            let decoded = decode_name(&raw, self.encoding);
+            let header = entry.header();
+            let is_dir = header.entry_type().is_dir();
+            if is_dir && is_root_marker(&decoded) {
+                continue;
+            }
+            let path = ArcPath::parse(&decoded).map_err(|error| {
+                ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+                    .with_entry(String::from_utf8_lossy(&raw).into_owned())
+            })?;
+            let prepared = Entry {
+                path,
+                size: entry.size(),
+                // 压缩发生在整个 TAR 外层，条目自身不单独压缩。
+                compressed: None,
+                mtime: header
+                    .mtime()
+                    .ok()
+                    .and_then(|seconds| i64::try_from(seconds).ok()),
+                mtime_kind: MtimeKind::Unix,
+                is_dir,
+                encrypted: false,
+            };
+            if !sink.wants_entry(&prepared) {
+                continue;
+            }
+            sink.begin_entry(&prepared)?;
+            let mut writer = SinkWriter::new(sink);
+            let read_result = write_tar_entry(&mut entry, &prepared.path, &mut writer);
+            let write_result = writer.finish();
+            drop(writer);
+            write_result?;
+            read_result?;
+            sink.end_entry()?;
+        }
+        Ok(())
+    }
+
+    /// 单文件压缩流：一次解码，把全部内容写入唯一条目。
+    fn stream_single(
+        &self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        let Some(entry) = self.entries.first().cloned() else {
+            return Ok(());
+        };
+        cancel.check()?;
+        if !sink.wants_entry(&entry) {
+            return Ok(());
+        }
+        sink.begin_entry(&entry)?;
+        let mut decoder = self.codec.decoder(&self.path)?;
+        let mut writer = SinkWriter::new(sink);
+        let read_result = copy_decoded(&mut decoder, &mut writer);
+        let write_result = writer.finish();
+        drop(writer);
+        write_result?;
+        read_result?;
+        sink.end_entry()?;
+        Ok(())
+    }
 }
 
 impl ArchiveReader for CompressedReader {
@@ -233,6 +320,22 @@ impl ArchiveReader for CompressedReader {
         let mut bytes = Vec::new();
         self.read_entry(path, &mut bytes)?;
         Ok(bytes)
+    }
+
+    fn supports_stream_entries(&self) -> bool {
+        true
+    }
+
+    fn stream_entries(
+        &mut self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        if self.is_tar {
+            self.stream_tar(sink, cancel)
+        } else {
+            self.stream_single(sink, cancel)
+        }
     }
 }
 
@@ -575,6 +678,50 @@ mod tests {
             Ok(_) => panic!("tar.gz scan exceeded the byte budget but still opened"),
             Err(error) => assert_eq!(error.kind, ErrorKind::LimitExceeded),
         }
+    }
+
+    #[derive(Default)]
+    struct CountingSink {
+        entries: usize,
+        bytes: u64,
+    }
+
+    impl EntrySink for CountingSink {
+        fn begin_entry(&mut self, _entry: &Entry) -> Result<(), ArchiveError> {
+            self.entries += 1;
+            Ok(())
+        }
+
+        fn write(&mut self, data: &[u8]) -> Result<(), ArchiveError> {
+            self.bytes += data.len() as u64;
+            Ok(())
+        }
+
+        fn end_entry(&mut self) -> Result<(), ArchiveError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn stream_entries_opens_tar_gz_source_once() {
+        let tar = make_tar(&[("a.txt", b"aaa"), ("b.txt", b"bbb"), ("c.txt", b"ccc")]);
+        let (_dir, path) = write_temp(&gzip(&tar), "three.tar.gz");
+        let mut reader = CompressedReader::open(&path).unwrap();
+
+        // open() 已经为嗅探与列表扫描打开过解码器；从这里开始计数。
+        DECODER_OPENS.with(|opens| opens.set(0));
+        let mut sink = CountingSink::default();
+        reader
+            .stream_entries(&mut sink, &CancelToken::new())
+            .unwrap();
+
+        assert_eq!(
+            DECODER_OPENS.with(|opens| opens.get()),
+            1,
+            "stream_entries must decode the source exactly once"
+        );
+        assert_eq!(sink.entries, 3);
+        assert_eq!(sink.bytes, 9);
     }
 
     #[test]

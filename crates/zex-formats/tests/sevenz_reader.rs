@@ -5,8 +5,38 @@ use sevenz_rust2::encoder_options::AesEncoderOptions;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod, NtTime, SourceReader};
 use zex_core::encoding::Encoding;
 use zex_core::limits::Limits;
-use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
+use zex_core::progress::CancelToken;
+use zex_core::{ArcPath, ArchiveReader, Entry, EntrySink, ErrorKind, MtimeKind};
 use zex_formats::sevenz_fmt::SevenZReader;
+
+/// 记录流式解压收到的条目与内容。
+#[derive(Default)]
+struct RecordingSink {
+    entries: Vec<(String, Vec<u8>)>,
+    current: String,
+    data: Vec<u8>,
+}
+
+impl EntrySink for RecordingSink {
+    fn begin_entry(&mut self, entry: &Entry) -> Result<(), zex_core::ArchiveError> {
+        self.current = entry.path.as_str().to_owned();
+        self.data.clear();
+        Ok(())
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), zex_core::ArchiveError> {
+        self.data.extend_from_slice(data);
+        Ok(())
+    }
+
+    fn end_entry(&mut self) -> Result<(), zex_core::ArchiveError> {
+        self.entries.push((
+            std::mem::take(&mut self.current),
+            std::mem::take(&mut self.data),
+        ));
+        Ok(())
+    }
+}
 
 fn write_temp(bytes: &[u8]) -> tempfile::NamedTempFile {
     let mut f = tempfile::NamedTempFile::new().unwrap();
@@ -254,6 +284,61 @@ fn solid_block_reports_sizes_without_per_entry_compressed_size() {
             .read_entry_bytes(&ArcPath::parse("two.bin").unwrap())
             .unwrap(),
         second
+    );
+}
+
+#[test]
+fn streams_solid_entries_in_order() {
+    let first = b"first entry in the solid block";
+    let second = b"second entry in the same solid block";
+    let f = write_temp(&make_solid_7z(&[
+        ("one.txt", first.as_slice()),
+        ("two.bin", second.as_slice()),
+    ]));
+
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    reader.entries().unwrap();
+    let mut sink = RecordingSink::default();
+    reader
+        .stream_entries(&mut sink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        sink.entries,
+        vec![
+            ("one.txt".to_string(), first.to_vec()),
+            ("two.bin".to_string(), second.to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn streams_directory_entries_with_zero_bytes() {
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    writer
+        .push_archive_entry(ArchiveEntry::new_directory("dir"), None::<Cursor<Vec<u8>>>)
+        .unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("dir/a.txt"),
+            Some(Cursor::new(b"inside".to_vec())),
+        )
+        .unwrap();
+    let f = write_temp(&writer.finish().unwrap().into_inner());
+
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    reader.entries().unwrap();
+    let mut sink = RecordingSink::default();
+    reader
+        .stream_entries(&mut sink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        sink.entries,
+        vec![
+            ("dir".to_string(), Vec::new()),
+            ("dir/a.txt".to_string(), b"inside".to_vec()),
+        ]
     );
 }
 

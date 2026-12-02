@@ -18,7 +18,8 @@ use tar::EntryType;
 use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
-use zex_core::reader::ArchiveReader;
+use zex_core::progress::CancelToken;
+use zex_core::reader::{ArchiveReader, EntrySink};
 use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
@@ -266,6 +267,105 @@ impl ArchiveReader for TarReader {
         self.read_entry(path, &mut bytes)?;
         Ok(bytes)
     }
+
+    fn supports_stream_entries(&self) -> bool {
+        true
+    }
+
+    /// 一次 `entries_with_seek()` 扫描：顺序读取每个条目的数据并写入 sink。
+    ///
+    /// 头部扫描与内容读取合并为一遍，不再为每个条目从头重扫或逐条 seek；
+    /// 未请求的条目只跳过数据区，仍保留在索引中供后续随机读取。
+    fn stream_entries(
+        &mut self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        let encoding = self.encoding;
+        self.rewind()?;
+        let mut archive = tar::Archive::new(&mut self.file);
+        let mut index = HashMap::new();
+        for entry in archive.entries_with_seek().map_err(tar_error)? {
+            cancel.check()?;
+            let mut entry = entry.map_err(tar_error)?;
+            let raw = entry.path_bytes();
+            let decoded = decode_name(&raw, encoding);
+            let header = entry.header();
+            let entry_type = header.entry_type();
+            let is_dir = entry_type.is_dir();
+            // GNU tar 用 `./` 表示归档根目录，规范化后是空路径，并不是可解包
+            // 条目。仅对目录条目忽略；非目录条目出现同样的名字仍属非法路径。
+            if is_dir && is_root_marker(&decoded) {
+                continue;
+            }
+            let path = ArcPath::parse(&decoded).map_err(|error| {
+                ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+                    .with_entry(String::from_utf8_lossy(&raw).into_owned())
+            })?;
+            let size = entry.size();
+            let prepared = Entry {
+                path: path.clone(),
+                size,
+                // TAR 本身不压缩条目，压缩发生在整个归档的外层容器上。
+                compressed: None,
+                mtime: header
+                    .mtime()
+                    .ok()
+                    .and_then(|seconds| i64::try_from(seconds).ok()),
+                mtime_kind: MtimeKind::Unix,
+                is_dir,
+                encrypted: false,
+            };
+            index.entry(path).or_insert(EntryLocation {
+                offset: entry.raw_file_position(),
+                size,
+                entry_type,
+            });
+
+            if !sink.wants_entry(&prepared) {
+                continue;
+            }
+            sink.begin_entry(&prepared)?;
+            write_entry_to_sink(&mut entry, &prepared.path, sink)?;
+            sink.end_entry()?;
+        }
+        self.index = index;
+        self.index_built = true;
+        Ok(())
+    }
+}
+
+/// 把 TAR 条目数据分块写入 sink，并核对实际写出的字节数。
+///
+/// `tar` 在底层文件提前结束时只返回短读，不报错，因此需要额外核对长度。
+/// 稀疏条目由 `entry.read()` 按 Pad/Data 块展开并补零。
+fn write_entry_to_sink<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    path: &ArcPath,
+    sink: &mut dyn EntrySink,
+) -> Result<(), ArchiveError> {
+    let expected = entry.size();
+    let mut written = 0u64;
+    let mut buffer = vec![0u8; READ_BUFFER];
+    loop {
+        match entry.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                // sink 错误（取消 / 限额 / 磁盘）保持原类别向调用方传播。
+                sink.write(&buffer[..read])?;
+                written += read as u64;
+            }
+            Err(error) => return Err(tar_error(error).with_entry(path.as_str())),
+        }
+    }
+    if written != expected {
+        return Err(ArchiveError::new(
+            ErrorKind::Corrupt,
+            format!("entry data truncated: expected {expected} bytes, read {written}"),
+        )
+        .with_entry(path.as_str()));
+    }
+    Ok(())
 }
 
 /// 判断条目数据在归档中是否连续、可用 seek 快路径读取。
@@ -502,6 +602,58 @@ mod tests {
 
         let mut r = TarReader::open(f.path()).unwrap();
         assert!(matches!(r.entries(), Err(e) if e.kind == ErrorKind::UnsafePath));
+    }
+
+    #[derive(Default)]
+    struct RecordingSink {
+        entries: Vec<(String, Vec<u8>)>,
+        current: String,
+        data: Vec<u8>,
+    }
+
+    impl EntrySink for RecordingSink {
+        fn begin_entry(&mut self, entry: &Entry) -> Result<(), ArchiveError> {
+            self.current = entry.path.as_str().to_owned();
+            self.data.clear();
+            Ok(())
+        }
+
+        fn write(&mut self, data: &[u8]) -> Result<(), ArchiveError> {
+            self.data.extend_from_slice(data);
+            Ok(())
+        }
+
+        fn end_entry(&mut self) -> Result<(), ArchiveError> {
+            self.entries.push((
+                std::mem::take(&mut self.current),
+                std::mem::take(&mut self.data),
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn streams_entries_in_one_pass_including_sparse_data() {
+        let f = write_sparse_tar();
+        let mut r = TarReader::open(f.path()).unwrap();
+        let mut sink = RecordingSink::default();
+        r.stream_entries(&mut sink, &CancelToken::new()).unwrap();
+
+        assert_eq!(sink.entries.len(), 2);
+        assert_eq!(sink.entries[0].0, "sparse.bin");
+        let sparse = &sink.entries[0].1;
+        assert_eq!(sparse.len(), 4096);
+        assert!(sparse[..512].iter().all(|&byte| byte == b'A'));
+        assert!(sparse[512..3584].iter().all(|&byte| byte == 0));
+        assert!(sparse[3584..].iter().all(|&byte| byte == b'B'));
+        assert_eq!(sink.entries[1], ("tail.txt".to_string(), b"tail".to_vec()));
+
+        // 流式读取后索引仍然可用，随机读取不会重扫。
+        assert_eq!(
+            r.read_entry_bytes(&ArcPath::parse("tail.txt").unwrap())
+                .unwrap(),
+            b"tail"
+        );
     }
 
     #[test]

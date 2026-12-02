@@ -31,7 +31,8 @@ use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
-use zex_core::reader::ArchiveReader;
+use zex_core::progress::CancelToken;
+use zex_core::reader::{ArchiveReader, EntrySink, SinkWriter};
 use zex_core::{Entry, MtimeKind};
 
 /// 打开归档时缓存的条目元数据。
@@ -50,6 +51,25 @@ struct RawEntry {
     is_dir: bool,
     /// 内容是否加密。
     encrypted: bool,
+}
+
+impl RawEntry {
+    /// 把缓存的元数据转换为对外条目；路径不安全时返回 `UnsafePath`。
+    fn to_entry(&self) -> Result<Entry, ArchiveError> {
+        let path = ArcPath::parse(&self.name).map_err(|error| {
+            ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+                .with_entry(self.name.clone())
+        })?;
+        Ok(Entry {
+            path,
+            size: self.size,
+            compressed: Some(self.compressed),
+            mtime: self.mtime,
+            mtime_kind: MtimeKind::Unix,
+            is_dir: self.is_dir,
+            encrypted: self.encrypted,
+        })
+    }
 }
 
 /// 基于 `unrar-rs` 的 RAR 读取器。
@@ -147,24 +167,7 @@ impl RarReader {
 
 impl ArchiveReader for RarReader {
     fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
-        self.files
-            .iter()
-            .map(|raw| {
-                let path = ArcPath::parse(&raw.name).map_err(|error| {
-                    ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
-                        .with_entry(raw.name.clone())
-                })?;
-                Ok(Entry {
-                    path,
-                    size: raw.size,
-                    compressed: Some(raw.compressed),
-                    mtime: raw.mtime,
-                    mtime_kind: MtimeKind::Unix,
-                    is_dir: raw.is_dir,
-                    encrypted: raw.encrypted,
-                })
-            })
-            .collect()
+        self.files.iter().map(RawEntry::to_entry).collect()
     }
 
     fn read_entry(
@@ -224,6 +227,94 @@ impl ArchiveReader for RarReader {
         self.read_entry(path, &mut bytes)?;
         Ok(bytes)
     }
+
+    fn supports_stream_entries(&self) -> bool {
+        true
+    }
+
+    /// 打开一次归档并按成员序号顺序解压。
+    ///
+    /// 固体归档的字典状态保存在归档实例内，连续 `by_index` 不会重复解压前序
+    /// 成员；非固体归档未请求的成员直接跳过。未请求的固体成员仍需由引擎解码
+    /// 推进，但只解压一遍。
+    fn stream_entries(
+        &mut self,
+        sink: &mut dyn EntrySink,
+        cancel: &CancelToken,
+    ) -> Result<(), ArchiveError> {
+        let file = File::open(&self.path).map_err(io_error)?;
+        let mut archive = RarArchive::open(file).map_err(rar_error)?;
+        if archive.len() != self.files.len() {
+            return Err(archive_changed());
+        }
+
+        for position in 0..self.files.len() {
+            cancel.check()?;
+            let raw = &self.files[position];
+            let entry = raw.to_entry()?;
+            if !sink.wants_entry(&entry) {
+                continue;
+            }
+
+            // 获取成员只解析句柄、不解压；先核对缓存元数据仍与文件一致。
+            let member = archive
+                .by_index(position)
+                .map_err(|error| rar_error(error).with_entry(entry.path.as_str()))?;
+            let decoded = decode_entry_name(
+                &member.info().raw_name,
+                member.info().raw_name_bytes.as_deref(),
+                self.encoding,
+            );
+            if decoded != raw.name || member.info().is_directory != raw.is_dir {
+                return Err(archive_changed().with_entry(entry.path.as_str()));
+            }
+
+            if raw.encrypted {
+                // 内容加密的成员可以列出；这里在读取前拒绝，行为与 read_entry
+                // 一致：已开始的目标文件由解压管线回滚清理。
+                sink.begin_entry(&entry)?;
+                return Err(
+                    ArchiveError::new(ErrorKind::PasswordRequired, "encrypted entry")
+                        .with_entry(entry.path.as_str()),
+                );
+            }
+            if raw.is_dir {
+                // 目录没有内容流，读取结果就是零字节。
+                sink.begin_entry(&entry)?;
+                sink.end_entry()?;
+                continue;
+            }
+
+            sink.begin_entry(&entry)?;
+            let mut writer = SinkWriter::new(sink);
+            let result = member.copy_to(&mut writer);
+            let write_result = writer.finish();
+            drop(writer);
+            write_result?;
+            let written =
+                result.map_err(|error| rar_error(error).with_entry(entry.path.as_str()))?;
+
+            // 引擎默认校验 CRC；这里再核对文件头声明的大小，防止没有 CRC 的
+            // 异常归档静默返回短数据。
+            if raw.size_known && written != raw.size {
+                return Err(ArchiveError::new(
+                    ErrorKind::Corrupt,
+                    format!(
+                        "entry data truncated: expected {} bytes, read {written}",
+                        raw.size
+                    ),
+                )
+                .with_entry(entry.path.as_str()));
+            }
+            sink.end_entry()?;
+        }
+        Ok(())
+    }
+}
+
+/// 打开后文件被替换时的统一错误。
+fn archive_changed() -> ArchiveError {
+    ArchiveError::new(ErrorKind::Corrupt, "archive changed since it was opened")
 }
 
 /// 对整个归档的文件名做一次编码探测。

@@ -9,6 +9,7 @@
 //! 文件无法回滚，可能留下部分更新、部分未更新的状态——这是尽力而为的保证，
 //! 不承诺跨文件的原子性。
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use crate::entry::Entry;
 use crate::error::{ArchiveError, ErrorKind};
 use crate::limits::Limits;
 use crate::progress::{CancelToken, ProgressSink};
-use crate::reader::ArchiveReader;
+use crate::reader::{ArchiveReader, EntrySink, SinkWriter};
 
 /// 每写入这么多字节上报一次进度并检查取消。
 const PROGRESS_CHUNK: u64 = 64 * 1024;
@@ -139,33 +140,163 @@ fn run(
     cancel: &CancelToken,
     state: &mut RunState,
 ) -> Result<(), ArchiveError> {
-    for entry in entries {
-        cancel.check()?;
-        opts.limits
+    let mut pipeline = PipelineSink::new(entries, opts, progress, cancel, state);
+    if reader.supports_stream_entries() {
+        // 顺序流格式：一次扫描 / 解码，条目顺序由读取器保证。
+        reader.stream_entries(&mut pipeline, cancel)?;
+    } else {
+        // 随机访问格式与自定义 reader：按调用方给出的条目与顺序逐条读取。
+        for entry in entries {
+            pipeline.begin_entry(entry)?;
+            if pipeline.needs_content() {
+                let mut writer = SinkWriter::new(&mut pipeline);
+                let read_result = reader.read_entry(&entry.path, &mut writer);
+                let write_result = writer.finish();
+                drop(writer);
+                // sink 错误（取消 / 限额 / 磁盘）优先于读取器包装出的错误。
+                write_result?;
+                read_result?;
+            }
+            pipeline.end_entry()?;
+        }
+    }
+    pipeline.finish()
+}
+
+/// 解压管线：把 [`EntrySink`] 回调转换为目录创建、冲突处理、文件写入与回滚记录。
+///
+/// `selection` 记录调用方请求的条目及次数；流式读取器会经过归档中的全部条目，
+/// 未请求的条目在这里被跳过（读取器可先通过 [`EntrySink::wants_entry`] 避免
+/// 读取数据）。
+struct PipelineSink<'a> {
+    opts: &'a ExtractOptions,
+    progress: &'a dyn ProgressSink,
+    cancel: &'a CancelToken,
+    state: &'a mut RunState,
+    /// 归档内路径 → 仍需处理的次数。
+    selection: HashMap<String, usize>,
+    /// 调用方请求顺序，用于报告未找到的条目。
+    selection_order: Vec<String>,
+    active: ActiveEntry<'a>,
+}
+
+/// 当前条目的处理状态。
+enum ActiveEntry<'a> {
+    /// 没有正在处理的条目。
+    Idle,
+    /// 已创建的目录条目，不再有数据。
+    Directory,
+    /// 未请求或按冲突策略跳过的条目，忽略后续数据。
+    Skipped,
+    /// 正在写入的文件。
+    File(ActiveFile<'a>),
+}
+
+/// 正在写入的文件及其收尾信息。
+struct ActiveFile<'a> {
+    writer: EntryWriter<'a>,
+    /// 覆盖已有文件时的临时文件路径；提交阶段用它替换目标。
+    temp: Option<PathBuf>,
+    /// 最终目标路径。
+    target: PathBuf,
+    /// 归档内路径，用于错误定位。
+    entry: String,
+}
+
+impl<'a> PipelineSink<'a> {
+    fn new(
+        entries: &[Entry],
+        opts: &'a ExtractOptions,
+        progress: &'a dyn ProgressSink,
+        cancel: &'a CancelToken,
+        state: &'a mut RunState,
+    ) -> Self {
+        let mut selection = HashMap::with_capacity(entries.len());
+        let mut selection_order = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let path = entry.path.as_str().to_owned();
+            *selection.entry(path.clone()).or_insert(0) += 1;
+            selection_order.push(path);
+        }
+        Self {
+            opts,
+            progress,
+            cancel,
+            state,
+            selection,
+            selection_order,
+            active: ActiveEntry::Idle,
+        }
+    }
+
+    /// 当前条目是否有数据需要读取。
+    fn needs_content(&self) -> bool {
+        matches!(self.active, ActiveEntry::File(_))
+    }
+
+    /// 提交阶段：检查取消与未找到的条目，然后统一替换覆盖目标。
+    fn finish(&mut self) -> Result<(), ArchiveError> {
+        // 提交开始前再检查一次取消，避免用户已取消却仍替换原文件。
+        self.cancel.check()?;
+        let missing = self.selection_order.iter().find(|path| {
+            self.selection
+                .get(path.as_str())
+                .is_some_and(|&remaining| remaining > 0)
+        });
+        if let Some(path) = missing {
+            return Err(
+                ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.clone())
+            );
+        }
+        commit_replacements(self.state)
+    }
+}
+
+impl EntrySink for PipelineSink<'_> {
+    fn begin_entry(&mut self, entry: &Entry) -> Result<(), ArchiveError> {
+        let selected = match self.selection.get_mut(entry.path.as_str()) {
+            Some(remaining) if *remaining > 0 => {
+                *remaining -= 1;
+                true
+            }
+            _ => false,
+        };
+        if !selected {
+            self.active = ActiveEntry::Skipped;
+            return Ok(());
+        }
+
+        self.cancel.check()?;
+        self.opts
+            .limits
             .check_entry(
-                state.report.written + state.report.skipped,
-                state.report.bytes,
+                self.state.report.written + self.state.report.skipped,
+                self.state.report.bytes,
                 entry.size,
                 entry.compressed,
             )
             .map_err(|error| error.with_entry(entry.path.as_str()))?;
-        progress.on_entry(entry.path.as_str());
+        self.progress.on_entry(entry.path.as_str());
 
-        let target = allow_long_path(entry.path.to_native(&opts.dest));
+        let target = allow_long_path(entry.path.to_native(&self.opts.dest));
 
         if entry.is_dir {
-            create_dir_all_tracked(&target, &mut state.created_dirs)
+            create_dir_all_tracked(&target, &mut self.state.created_dirs)
                 .map_err(|error| io_error(error, entry.path.as_str()))?;
-            state.report.written += 1;
-            continue;
+            self.state.report.written += 1;
+            self.active = ActiveEntry::Directory;
+            return Ok(());
         }
 
-        let Some(target) = resolve_conflict(target, opts.conflict, entry, &mut state.report) else {
-            continue;
+        let Some(target) =
+            resolve_conflict(target, self.opts.conflict, entry, &mut self.state.report)
+        else {
+            self.active = ActiveEntry::Skipped;
+            return Ok(());
         };
 
         if let Some(parent) = target.path.parent() {
-            create_dir_all_tracked(parent, &mut state.created_dirs)
+            create_dir_all_tracked(parent, &mut self.state.created_dirs)
                 .map_err(|error| io_error(error, entry.path.as_str()))?;
         }
 
@@ -175,26 +306,61 @@ fn run(
             let parent = target.path.parent().unwrap_or_else(|| Path::new(""));
             let (temp_path, file) =
                 create_temp_file(parent).map_err(|error| io_error(error, entry.path.as_str()))?;
-            state.created_files.push(temp_path.clone());
+            self.state.created_files.push(temp_path.clone());
             (temp_path, file)
         } else {
             let existed = target.path.exists();
             let file =
                 File::create(&target.path).map_err(|error| io_error(error, entry.path.as_str()))?;
             if !existed {
-                state.created_files.push(target.path.clone());
+                self.state.created_files.push(target.path.clone());
             }
             (target.path.clone(), file)
         };
 
         // 头部声明的大小只作早期过滤；真正可信的是实际写出的字节数，因此把
         // 本次运行的剩余预算交给写入器逐块核对。
-        let remaining = opts
+        let remaining = self
+            .opts
             .limits
             .max_total_bytes
-            .saturating_sub(state.report.bytes);
-        let mut writer = EntryWriter::new(file, progress, cancel, remaining);
-        let result = reader.read_entry(&entry.path, &mut writer);
+            .saturating_sub(self.state.report.bytes);
+        self.active = ActiveEntry::File(ActiveFile {
+            writer: EntryWriter::new(file, self.progress, self.cancel, remaining),
+            temp: target.replace_existing.then_some(write_path),
+            target: target.path,
+            entry: entry.path.as_str().to_owned(),
+        });
+        Ok(())
+    }
+
+    fn write(&mut self, data: &[u8]) -> Result<(), ArchiveError> {
+        let ActiveEntry::File(file) = &mut self.active else {
+            return Ok(());
+        };
+        if let Err(error) = file.writer.write_all(data) {
+            if file.writer.aborted {
+                return Err(cancelled_error());
+            }
+            if file.writer.limit_hit {
+                return Err(limit_error(&file.entry));
+            }
+            return Err(io_error(error, &file.entry));
+        }
+        Ok(())
+    }
+
+    fn end_entry(&mut self) -> Result<(), ArchiveError> {
+        let ActiveEntry::File(file) = std::mem::replace(&mut self.active, ActiveEntry::Idle) else {
+            return Ok(());
+        };
+        let ActiveFile {
+            mut writer,
+            temp,
+            target,
+            entry,
+        } = file;
+
         if !writer.aborted && !writer.limit_hit {
             writer.report_pending();
         }
@@ -202,32 +368,33 @@ fn run(
         let total = writer.total;
         let aborted = writer.aborted;
         let limit_hit = writer.limit_hit;
-        drop(writer);
-        state.report.bytes += total;
+        self.state.report.bytes += total;
 
         if limit_hit {
-            return Err(limit_error(entry.path.as_str()));
+            return Err(limit_error(&entry));
         }
         if aborted {
             return Err(cancelled_error());
         }
-        flush_result.map_err(|error| io_error(error, entry.path.as_str()))?;
-        result?;
+        flush_result.map_err(|error| io_error(error, &entry))?;
 
-        if target.replace_existing {
-            state.pending_replacements.push(PendingReplace {
-                temp: write_path,
-                target: target.path,
-                entry: entry.path.as_str().to_owned(),
+        if let Some(temp) = temp {
+            self.state.pending_replacements.push(PendingReplace {
+                temp,
+                target,
+                entry,
             });
         }
 
-        state.report.written += 1;
+        self.state.report.written += 1;
+        Ok(())
     }
 
-    // 提交开始前再检查一次取消，避免用户已取消却仍替换原文件。
-    cancel.check()?;
-    commit_replacements(state)
+    fn wants_entry(&self, entry: &Entry) -> bool {
+        self.selection
+            .get(entry.path.as_str())
+            .is_some_and(|&remaining| remaining > 0)
+    }
 }
 
 /// 延迟到提交阶段执行的覆盖替换。
