@@ -20,7 +20,7 @@ pub enum PathError {
 ///
 /// 始终使用 `/` 作为分隔符，且保证是相对路径、不含 `..`、`:`（ADS）
 /// 与保留设备名，各段也不以空格或点结尾。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize)]
 pub struct ArcPath(String);
 
 impl ArcPath {

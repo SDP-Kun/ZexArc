@@ -61,6 +61,30 @@ fn reads_entry_bytes() {
 }
 
 #[test]
+fn resolves_every_entry_in_a_large_archive_by_path() {
+    let names: Vec<String> = (0..300)
+        .map(|index| format!("dir/file-{index:03}.bin"))
+        .collect();
+    let contents: Vec<Vec<u8>> = (0..300)
+        .map(|index| format!("content-{index}").into_bytes())
+        .collect();
+    let pairs: Vec<(&[u8], &[u8])> = names
+        .iter()
+        .zip(&contents)
+        .map(|(name, content)| (name.as_bytes(), content.as_slice()))
+        .collect();
+
+    let f = write_temp(&make_zip(&pairs));
+    let mut r = ZipReader::open(f.path()).unwrap();
+    assert_eq!(r.entries().unwrap().len(), 300);
+
+    for (name, expected) in names.iter().zip(&contents) {
+        let path = ArcPath::parse(name).unwrap();
+        assert_eq!(&r.read_entry_bytes(&path).unwrap(), expected, "{name}");
+    }
+}
+
+#[test]
 fn gbk_names_are_decoded() {
     let gbk = encoding_rs::GBK.encode("会议记录.docx").0.into_owned();
     let bytes = make_zip(&[(&gbk, b"x")]);

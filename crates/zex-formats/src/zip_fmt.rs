@@ -4,6 +4,7 @@
 //! [`ZipReader::open`] 在打开时探测整批文件名的编码，[`ZipReader::entries`]
 //! 逐个解码并用 [`ArcPath`] 校验路径，任何跳逸路径都会使列表失败。
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -24,6 +25,13 @@ const READ_BUFFER: usize = 64 * 1024;
 pub struct ZipReader {
     archive: ZipArchive<File>,
     encoding: Encoding,
+    /// 解码后路径 →（中央目录索引, 加密标志）。
+    ///
+    /// `zip` crate 自身按名称折叠同名条目，只保留一个索引；这里沿用相同
+    /// 语义，重复名称不会覆盖首个有效路径。
+    index: HashMap<ArcPath, (usize, bool)>,
+    /// 索引是否可用；直接读取条目而未先调用 `entries()` 时按需建立。
+    index_built: bool,
 }
 
 impl ZipReader {
@@ -37,7 +45,12 @@ impl ZipReader {
         let mut archive = ZipArchive::new(file)
             .map_err(|err| ArchiveError::new(ErrorKind::Corrupt, err.to_string()))?;
         let encoding = detect_encoding(&mut archive)?;
-        Ok(Self { archive, encoding })
+        Ok(Self {
+            archive,
+            encoding,
+            index: HashMap::new(),
+            index_built: false,
+        })
     }
 
     /// 返回打开时探测到的文件名编码。
@@ -45,23 +58,38 @@ impl ZipReader {
         self.encoding
     }
 
-    /// 查找第一个解码后等于 `path` 的条目，返回其索引与加密标志。
+    /// 查找解码后等于 `path` 的条目，返回其索引与加密标志。
     ///
-    /// 按归档顺序线性扫描，不使用名称映射；因此不会因为自建哈希表而改变
-    /// 条目顺序或掩盖同名条目（`zip` crate 自身对同名条目只暴露一个）。
+    /// 索引在 [`Self::entries`] 中一次性建立，查找为 O(1)，不再为每个候选
+    /// 条目做一次 seek。`zip` crate 自身对同名条目只暴露一个，因此重复名称
+    /// 的行为与底层一致。
     fn find_entry(&mut self, path: &ArcPath) -> Result<(usize, bool), ArchiveError> {
-        for index in 0..self.archive.len() {
-            let file = self.archive.by_index_raw(index).map_err(zip_error)?;
+        if !self.index_built {
+            self.build_index()?;
+        }
+        self.index.get(path).copied().ok_or_else(|| {
+            ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str())
+        })
+    }
+
+    /// 只建立路径索引，跳过无法解析的路径。
+    ///
+    /// 供「未先列目录、直接读取某个条目」的调用方使用；正常列表流程由
+    /// [`Self::entries`] 在同一遍扫描中建立索引并在遇到非法路径时失败。
+    fn build_index(&mut self) -> Result<(), ArchiveError> {
+        let count = self.archive.len();
+        let mut index = HashMap::with_capacity(count);
+        for position in 0..count {
+            let file = self.archive.by_index_raw(position).map_err(zip_error)?;
             let decoded = decode_name(file.name_raw(), self.encoding);
             let encrypted = file.encrypted();
-            drop(file);
-            if let Ok(candidate) = ArcPath::parse(&decoded) {
-                if &candidate == path {
-                    return Ok((index, encrypted));
-                }
+            if let Ok(path) = ArcPath::parse(&decoded) {
+                index.entry(path).or_insert((position, encrypted));
             }
         }
-        Err(ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str()))
+        self.index = index;
+        self.index_built = true;
+        Ok(())
     }
 }
 
@@ -69,13 +97,17 @@ impl ArchiveReader for ZipReader {
     fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
         let count = self.archive.len();
         let mut entries = Vec::with_capacity(count);
-        for index in 0..count {
-            let file = self.archive.by_index_raw(index).map_err(zip_error)?;
+        let mut index = HashMap::with_capacity(count);
+        for position in 0..count {
+            let file = self.archive.by_index_raw(position).map_err(zip_error)?;
             let decoded = decode_name(file.name_raw(), self.encoding);
             let path = ArcPath::parse(&decoded).map_err(|error| {
                 ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
                     .with_entry(String::from_utf8_lossy(file.name_raw()).into_owned())
             })?;
+            index
+                .entry(path.clone())
+                .or_insert((position, file.encrypted()));
             let entry = Entry {
                 path,
                 size: file.size(),
@@ -92,6 +124,8 @@ impl ArchiveReader for ZipReader {
             };
             entries.push(entry);
         }
+        self.index = index;
+        self.index_built = true;
         Ok(entries)
     }
 
