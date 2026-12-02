@@ -10,6 +10,12 @@ zex-core.workspace = true
 zip.workspace = true
 tar.workspace = true
 time.workspace = true
+flate2 = "1"
+bzip2 = "0.6"
+# xz2 的 lzma-sys 需要 C 工具链；改用 API 兼容的纯 Rust 实现。
+xz = "0.4.6-rc.0"
+# `rust-backend` 使用纯 Rust 的 libzstd-rs-sys，避免 C 构建依赖。
+zstd = { version = "0.14", default-features = false, features = ["rust-backend"] }
 
 [dev-dependencies]
 tempfile.workspace = true

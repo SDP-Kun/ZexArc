@@ -1,0 +1,372 @@
+//! gzip / bzip2 / xz / zstd 压缩容器读取器。
+//!
+//! 这些格式都是顺序流，没有可随机访问的中央目录。打开时先按魔数识别外层
+//! 压缩算法，再解压出前 512 字节判断内层是否为 TAR。TAR 链在打开时扫描一遍
+//! 并缓存条目（文件名编码探测也依赖完整的名字集合）；单文件则只缓存由归档
+//! 文件名 stem 推导出的唯一条目。读取条目时重新打开并顺序扫描，符合这些格式
+//! 只能顺序解压的特性。
+
+use std::fs::File;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+
+use zex_core::detect::{detect, Format};
+use zex_core::encoding::{decode_name, guess_encoding, Encoding};
+use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::path::ArcPath;
+use zex_core::reader::ArchiveReader;
+use zex_core::{Entry, MtimeKind};
+
+/// 流式读写时使用的缓冲区大小。
+const READ_BUFFER: usize = 64 * 1024;
+/// 探测内层 TAR 时读取的解压后字节数。
+const SNIFF_LEN: usize = 512;
+/// TAR 的 `ustar` 签名在 512 字节头部中的偏移。
+const TAR_MAGIC_OFFSET: usize = 257;
+const TAR_MAGIC: &[u8] = b"ustar";
+
+/// 外层压缩算法。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Codec {
+    Gzip,
+    Bzip2,
+    Xz,
+    Zstd,
+}
+
+impl Codec {
+    /// 把 [`Format`] 映射为支持的压缩算法。
+    fn from_format(format: Format) -> Option<Self> {
+        match format {
+            Format::Gzip => Some(Self::Gzip),
+            Format::Bzip2 => Some(Self::Bzip2),
+            Format::Xz => Some(Self::Xz),
+            Format::Zstd => Some(Self::Zstd),
+            _ => None,
+        }
+    }
+
+    /// 打开文件并包上对应解码器。
+    ///
+    /// 各 `read::*Decoder` 自己会在底层文件外再包一层 `BufReader`，因此这里
+    /// 直接传入 [`File`]。
+    fn decoder(self, path: &Path) -> Result<Box<dyn Read>, ArchiveError> {
+        let file = File::open(path).map_err(io_error)?;
+        Ok(match self {
+            // 多成员解码器与常见 gzip / bzip2 工具产出的级联流兼容。
+            Self::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
+            Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(file)),
+            Self::Xz => Box::new(xz::read::XzDecoder::new_multi_decoder(file)),
+            Self::Zstd => Box::new(zstd::stream::read::Decoder::new(file).map_err(decoder_error)?),
+        })
+    }
+}
+
+/// 压缩容器读取器：单文件或压缩的 TAR 链。
+pub struct CompressedReader {
+    /// 归档文件路径，读取条目时据此重新打开流。
+    path: PathBuf,
+    /// 外层压缩算法。
+    codec: Codec,
+    /// 解压后是否为 TAR。
+    is_tar: bool,
+    /// 文件名编码；单文件模式固定为 UTF-8。
+    encoding: Encoding,
+    /// 打开时缓存的条目列表。
+    entries: Vec<Entry>,
+}
+
+impl CompressedReader {
+    /// 打开一个压缩容器。
+    ///
+    /// 先读取原始文件头识别压缩算法，再解压前 512 字节判断内层是否为 TAR。
+    /// TAR 链会在此时完整扫描并缓存条目，因此 [`Self::detected_encoding`] 在
+    /// 任何 `entries` 调用之前即可使用。解码错误一律视为
+    /// [`ErrorKind::Corrupt`]，文件系统 I/O 错误视为 [`ErrorKind::Io`]，
+    /// 非四种受支持算法的输入视为 [`ErrorKind::Unsupported`]。
+    pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+        let mut head = Vec::with_capacity(SNIFF_LEN);
+        File::open(path)
+            .map_err(io_error)?
+            .take(SNIFF_LEN as u64)
+            .read_to_end(&mut head)
+            .map_err(io_error)?;
+        let format = detect(&head).ok_or_else(|| {
+            ArchiveError::new(ErrorKind::Unsupported, "not a supported compressed stream")
+        })?;
+        let codec = Codec::from_format(format).ok_or_else(|| {
+            ArchiveError::new(
+                ErrorKind::Unsupported,
+                format!("unsupported compression format: {format:?}"),
+            )
+        })?;
+
+        let mut decoder = codec.decoder(path)?;
+        let mut sniff = Vec::with_capacity(SNIFF_LEN);
+        read_up_to(&mut decoder, &mut sniff, SNIFF_LEN)?;
+        let is_tar =
+            sniff.get(TAR_MAGIC_OFFSET..TAR_MAGIC_OFFSET + TAR_MAGIC.len()) == Some(TAR_MAGIC);
+
+        if is_tar {
+            let (entries, encoding) = scan_tar(path, codec)?;
+            Ok(Self {
+                path: path.to_path_buf(),
+                codec,
+                is_tar,
+                encoding,
+                entries,
+            })
+        } else {
+            let entry = Entry {
+                path: single_entry_name(path)?,
+                // 压缩流不记录解压后大小；实际字节数由解包层统计。
+                size: 0,
+                compressed: None,
+                // gzip 的 MTIME 等字段不可靠，统一留空。
+                mtime: None,
+                mtime_kind: MtimeKind::Unix,
+                is_dir: false,
+                encrypted: false,
+            };
+            Ok(Self {
+                path: path.to_path_buf(),
+                codec,
+                is_tar,
+                encoding: Encoding::Utf8,
+                entries: vec![entry],
+            })
+        }
+    }
+
+    /// 返回打开时探测到的文件名编码。
+    ///
+    /// 单文件模式的条目名来自宿主文件系统，固定返回 [`Encoding::Utf8`]；
+    /// TAR 链按内层原始文件名字节探测。
+    pub fn detected_encoding(&self) -> Encoding {
+        self.encoding
+    }
+
+    /// 把单文件条目的全部解压数据写入 `out`。
+    fn read_single_file(
+        &self,
+        path: &ArcPath,
+        out: &mut dyn std::io::Write,
+    ) -> Result<(), ArchiveError> {
+        if !self.entries.iter().any(|entry| &entry.path == path) {
+            return Err(not_found(path));
+        }
+        let mut decoder = self.codec.decoder(&self.path)?;
+        copy_decoded(&mut decoder, out).map_err(|error| error.with_entry(path.as_str()))
+    }
+
+    /// 在 TAR 链中顺序重扫并写出第一个同名条目的数据。
+    fn read_tar_entry(
+        &self,
+        path: &ArcPath,
+        out: &mut dyn std::io::Write,
+    ) -> Result<(), ArchiveError> {
+        let decoder = self.codec.decoder(&self.path)?;
+        let mut archive = tar::Archive::new(decoder);
+        for entry in archive.entries().map_err(tar_error)? {
+            let mut entry = entry.map_err(tar_error)?;
+            let is_match = {
+                let decoded = decode_name(&entry.path_bytes(), self.encoding);
+                ArcPath::parse(&decoded).is_ok_and(|candidate| &candidate == path)
+            };
+            if !is_match {
+                continue;
+            }
+            return write_tar_entry(&mut entry, path, out);
+        }
+        Err(not_found(path))
+    }
+}
+
+impl ArchiveReader for CompressedReader {
+    fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
+        Ok(self.entries.clone())
+    }
+
+    fn read_entry(
+        &mut self,
+        path: &ArcPath,
+        out: &mut dyn std::io::Write,
+    ) -> Result<(), ArchiveError> {
+        if self.is_tar {
+            self.read_tar_entry(path, out)
+        } else {
+            self.read_single_file(path, out)
+        }
+    }
+
+    fn read_entry_bytes(&mut self, path: &ArcPath) -> Result<Vec<u8>, ArchiveError> {
+        let mut bytes = Vec::new();
+        self.read_entry(path, &mut bytes)?;
+        Ok(bytes)
+    }
+}
+
+/// 扫描压缩 TAR 链，缓存条目并探测内层文件名编码。
+fn scan_tar(path: &Path, codec: Codec) -> Result<(Vec<Entry>, Encoding), ArchiveError> {
+    /// 扫描阶段暂存的原始条目信息，等编码确定后再解码路径。
+    struct RawEntry {
+        path: Vec<u8>,
+        size: u64,
+        mtime: Option<i64>,
+        is_dir: bool,
+    }
+
+    let decoder = codec.decoder(path)?;
+    let mut archive = tar::Archive::new(decoder);
+    let mut raw_entries = Vec::new();
+    let mut names = Vec::new();
+    for entry in archive.entries().map_err(tar_error)? {
+        let entry = entry.map_err(tar_error)?;
+        let raw_path = entry.path_bytes().into_owned();
+        let header = entry.header();
+        names.push(raw_path.clone());
+        raw_entries.push(RawEntry {
+            path: raw_path,
+            size: entry.size(),
+            mtime: header
+                .mtime()
+                .ok()
+                .and_then(|seconds| i64::try_from(seconds).ok()),
+            is_dir: header.entry_type().is_dir(),
+        });
+    }
+
+    let encoding = guess_encoding(&names, false).0;
+    let mut entries = Vec::with_capacity(raw_entries.len());
+    for raw in raw_entries {
+        let decoded = decode_name(&raw.path, encoding);
+        // GNU tar 用 `./` 表示归档根目录，并不是可解包条目。
+        if raw.is_dir && is_root_marker(&decoded) {
+            continue;
+        }
+        let path = ArcPath::parse(&decoded).map_err(|error| {
+            ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+                .with_entry(String::from_utf8_lossy(&raw.path).into_owned())
+        })?;
+        entries.push(Entry {
+            path,
+            size: raw.size,
+            // 压缩发生在整个 TAR 外层，条目自身不单独压缩。
+            compressed: None,
+            mtime: raw.mtime,
+            mtime_kind: MtimeKind::Unix,
+            is_dir: raw.is_dir,
+            encrypted: false,
+        });
+    }
+    Ok((entries, encoding))
+}
+
+/// 把 TAR 条目数据写入 `out`，并核对实际写出的字节数。
+///
+/// `tar` 在底层流提前结束时只返回短读，不报错，因此需要额外核对长度。
+fn write_tar_entry<R: Read>(
+    entry: &mut tar::Entry<'_, R>,
+    path: &ArcPath,
+    out: &mut dyn std::io::Write,
+) -> Result<(), ArchiveError> {
+    let expected = entry.size();
+    let mut written = 0u64;
+    let mut buffer = vec![0u8; READ_BUFFER];
+    loop {
+        match entry.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                out.write_all(&buffer[..read])
+                    .map_err(|error| io_error(error).with_entry(path.as_str()))?;
+                written += read as u64;
+            }
+            Err(error) => return Err(tar_error(error).with_entry(path.as_str())),
+        }
+    }
+    if written != expected {
+        return Err(ArchiveError::new(
+            ErrorKind::Corrupt,
+            format!("entry data truncated: expected {expected} bytes, read {written}"),
+        )
+        .with_entry(path.as_str()));
+    }
+    Ok(())
+}
+
+/// 从解压流中读取至多 `limit` 字节，用于嗅探内层格式。
+fn read_up_to(
+    reader: &mut dyn Read,
+    buffer: &mut Vec<u8>,
+    limit: usize,
+) -> Result<(), ArchiveError> {
+    let mut chunk = [0u8; SNIFF_LEN];
+    while buffer.len() < limit {
+        let want = limit - buffer.len();
+        match reader.read(&mut chunk[..want]) {
+            Ok(0) => break,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+            Err(error) => return Err(decoder_error(error)),
+        }
+    }
+    Ok(())
+}
+
+/// 把解压流顺序复制到 `out`。
+fn copy_decoded(reader: &mut dyn Read, out: &mut dyn std::io::Write) -> Result<(), ArchiveError> {
+    let mut buffer = vec![0u8; READ_BUFFER];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(()),
+            Ok(read) => out.write_all(&buffer[..read]).map_err(io_error)?,
+            Err(error) => return Err(decoder_error(error)),
+        }
+    }
+}
+
+/// 单文件条目的名字：去掉压缩扩展名后的归档文件名。
+fn single_entry_name(path: &Path) -> Result<ArcPath, ArchiveError> {
+    let stem = path
+        .file_stem()
+        .ok_or_else(|| ArchiveError::new(ErrorKind::Corrupt, "compressed file has no file stem"))?;
+    let name = stem.to_string_lossy();
+    ArcPath::parse(&name).map_err(|error| {
+        ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+            .with_entry(name.into_owned())
+    })
+}
+
+/// 判断解码后的路径是否只由 `.` 与分隔符组成，即归档根目录的标记。
+fn is_root_marker(path: &str) -> bool {
+    path.split(['/', '\\'])
+        .all(|segment| segment.is_empty() || segment == ".")
+}
+
+/// 未找到目标条目。
+fn not_found(path: &ArcPath) -> ArchiveError {
+    ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str())
+}
+
+/// 底层 I/O 错误。
+fn io_error(error: std::io::Error) -> ArchiveError {
+    ArchiveError::new(ErrorKind::Io, error.to_string())
+}
+
+/// 解压阶段的错误：解码器用 `InvalidInput` / `InvalidData` / `UnexpectedEof`
+/// 或 `Other` 报告损坏、截断或非法数据，统一归为 [`ErrorKind::Corrupt`]；
+/// 真正的宿主 I/O 故障保留为 [`ErrorKind::Io`]。
+fn decoder_error(error: std::io::Error) -> ArchiveError {
+    match error.kind() {
+        io::ErrorKind::InvalidData
+        | io::ErrorKind::InvalidInput
+        | io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::Other => ArchiveError::new(ErrorKind::Corrupt, error.to_string()),
+        _ => io_error(error),
+    }
+}
+
+/// TAR 解析错误：头部校验失败、非法时间戳、截断与底层解压错误都归为
+/// [`ErrorKind::Corrupt`]，其余保留为 [`ErrorKind::Io`]。
+fn tar_error(error: std::io::Error) -> ArchiveError {
+    decoder_error(error)
+}
