@@ -257,6 +257,39 @@ fn failed_overwrite_preserves_original_and_leaves_no_temp_file() {
 }
 
 #[test]
+fn later_failure_leaves_every_overwritten_original_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "old-a").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "old-b").unwrap();
+    let mut reader = FakeReader::new([("a.txt", b"new-a".to_vec()), ("b.txt", b"new-b".to_vec())])
+        .failing_on("b.txt");
+
+    let err = extract(
+        &mut reader,
+        &[entry("a.txt", 5), entry("b.txt", 5)],
+        &opts(dir.path(), ConflictPolicy::Overwrite),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+
+    assert_eq!(err.kind, ErrorKind::Corrupt);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "old-a"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "old-b"
+    );
+    let names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names.len(), 2, "temporary files must be removed: {names:?}");
+}
+
+#[test]
 fn cancel_during_large_entry_returns_promptly() {
     let dir = tempfile::tempdir().unwrap();
     let size = 200 * 1024;

@@ -1,9 +1,13 @@
 //! 解压管线。
 //!
 //! [`extract`] 把 [`ArchiveReader`] 中的条目流式写入目标目录，并在过程中执行
-//! 资源限额、冲突策略与取消检查。任何失败（含用户取消）都会回滚本次运行新建
-//! 的文件与目录；运行前已存在的文件既不会被删除，也不会因覆盖失败而丢失内容——
-//! 覆盖模式先写同目录临时文件，成功后再原子替换目标。
+//! 资源限额、冲突策略与取消检查。
+//!
+//! 回滚以「一次运行」为单位：全部条目成功写入后才统一提交覆盖。提交开始前的
+//! 任何失败（含用户取消）都会删除本次新建的文件、目录与临时文件，运行前已存在
+//! 的文件保持字节级不变。提交阶段逐个 rename，若在提交中途失败，已经替换的
+//! 文件无法回滚，可能留下部分更新、部分未更新的状态——这是尽力而为的保证，
+//! 不承诺跨文件的原子性。
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -71,8 +75,8 @@ pub struct ExtractReport {
 /// 每个条目开始时检查取消信号与限额；文件内容按 64 KiB 分块上报进度并再次
 /// 检查取消。任一步失败都会逆序删除本次运行新建的文件，再逆序删除本次新建的
 /// 目录，因此失败后目标目录不会留下半成品。运行前已存在的文件不会被删除；
-/// 覆盖已有文件时先写临时文件，成功后才替换目标，失败时原内容保持不变。
-/// 全部成功后调用 [`ProgressSink::on_done`]。
+/// 覆盖已有文件时先写临时文件，全部条目成功后才统一替换目标，提交前失败时
+/// 所有原文件保持不变。全部成功后调用 [`ProgressSink::on_done`]。
 pub fn extract(
     reader: &mut dyn ArchiveReader,
     entries: &[Entry],
@@ -100,6 +104,8 @@ struct RunState {
     created_files: Vec<PathBuf>,
     /// 本次新建的目录，按创建顺序记录。
     created_dirs: Vec<PathBuf>,
+    /// 已写好、等待提交阶段统一替换目标的临时文件。
+    pending_replacements: Vec<PendingReplace>,
 }
 
 impl RunState {
@@ -108,6 +114,7 @@ impl RunState {
             report: ExtractReport::default(),
             created_files: Vec::new(),
             created_dirs: Vec::new(),
+            pending_replacements: Vec::new(),
         }
     }
 
@@ -162,8 +169,8 @@ fn run(
                 .map_err(|error| io_error(error, entry.path.as_str()))?;
         }
 
-        // 覆盖已有文件时写入同目录临时文件，成功后再原子替换，失败时原文件
-        // 保持字节级不变；目标原本不存在则直接写入最终路径。
+        // 覆盖已有文件时写入同目录临时文件，全部条目成功后再统一替换；
+        // 提交前失败时原文件保持字节级不变。目标原本不存在则直接写入最终路径。
         let (write_path, file) = if target.replace_existing {
             let parent = target.path.parent().unwrap_or_else(|| Path::new(""));
             let (temp_path, file) =
@@ -208,14 +215,48 @@ fn run(
         result?;
 
         if target.replace_existing {
-            std::fs::rename(&write_path, &target.path)
-                .map_err(|error| io_error(error, entry.path.as_str()))?;
-            // 临时文件已被移走；撤销回滚记录，避免清理阶段误删同名新文件。
-            debug_assert_eq!(state.created_files.last(), Some(&write_path));
-            state.created_files.pop();
+            state.pending_replacements.push(PendingReplace {
+                temp: write_path,
+                target: target.path,
+                entry: entry.path.as_str().to_owned(),
+            });
         }
 
         state.report.written += 1;
+    }
+
+    // 提交开始前再检查一次取消，避免用户已取消却仍替换原文件。
+    cancel.check()?;
+    commit_replacements(state)
+}
+
+/// 延迟到提交阶段执行的覆盖替换。
+struct PendingReplace {
+    /// 已写好内容的同目录临时文件。
+    temp: PathBuf,
+    /// 运行前已存在、等待被替换的目标。
+    target: PathBuf,
+    /// 关联的归档内路径，用于错误定位。
+    entry: String,
+}
+
+/// 提交阶段：把所有覆盖写入的临时文件重命名到目标。
+///
+/// 只有全部条目都成功写入后才会执行。每次 rename 成功后立即从回滚记录中移除
+/// 对应临时文件，避免清理阶段误删同名新文件。若某个 rename 失败，此前已完成的
+/// 替换无法回滚，可能留下部分更新、部分未更新的状态；未提交的临时文件仍由
+/// 回滚记录负责删除。
+fn commit_replacements(state: &mut RunState) -> Result<(), ArchiveError> {
+    for pending in std::mem::take(&mut state.pending_replacements) {
+        std::fs::rename(&pending.temp, &pending.target)
+            .map_err(|error| io_error(error, &pending.entry))?;
+        if let Some(position) = state
+            .created_files
+            .iter()
+            .position(|path| path == &pending.temp)
+        {
+            state.created_files.remove(position);
+        }
     }
     Ok(())
 }
