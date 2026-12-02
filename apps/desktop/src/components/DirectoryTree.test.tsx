@@ -1,10 +1,21 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "../i18n";
 import { buildTree } from "../lib/tree";
 import type { Entry } from "../lib/types";
 import { DirectoryTree } from "./DirectoryTree";
+
+const originalClientHeight = Object.getOwnPropertyDescriptor(
+  Element.prototype,
+  "clientHeight",
+);
 
 function entry(path: string, isDir = false): Entry {
   return {
@@ -30,11 +41,22 @@ const ROOT = buildTree([
 ]);
 
 beforeEach(async () => {
+  Object.defineProperty(Element.prototype, "clientHeight", {
+    configurable: true,
+    get: () => 640,
+  });
   await i18n.changeLanguage("en");
 });
 
 afterEach(() => {
   cleanup();
+  if (originalClientHeight !== undefined) {
+    Object.defineProperty(
+      Element.prototype,
+      "clientHeight",
+      originalClientHeight,
+    );
+  }
 });
 
 describe("DirectoryTree", () => {
@@ -134,5 +156,30 @@ describe("DirectoryTree", () => {
       "aria-current",
       "location",
     );
+  });
+
+  it("renders a bounded DOM window for 100k directories", async () => {
+    const entries = Array.from({ length: 100_000 }, (_, index) =>
+      entry(`dir-${String(index).padStart(6, "0")}/`, true),
+    );
+    const root = buildTree(entries);
+
+    render(
+      <DirectoryTree
+        root={root}
+        rootLabel="huge.zip"
+        currentDir=""
+        onSelect={() => undefined}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(document.querySelectorAll("[data-tree-row]").length).toBeGreaterThan(
+        0,
+      );
+    });
+    expect(
+      document.querySelectorAll("[data-tree-row]").length,
+    ).toBeLessThan(100);
   });
 });

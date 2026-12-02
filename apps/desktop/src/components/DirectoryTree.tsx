@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useT } from "../i18n";
-import type { TreeNode } from "../lib/tree";
+import { flattenVisible, type TreeNode } from "../lib/tree";
+import { computeWindow } from "./FileTable";
 import { ChevronIcon, FolderIcon } from "./icons";
+import { useViewportHeight } from "./useViewportHeight";
 
 interface DirectoryTreeProps {
   root: TreeNode;
@@ -10,6 +13,11 @@ interface DirectoryTreeProps {
   currentDir: string;
   onSelect: (path: string) => void;
 }
+
+/** 目录树固定行高（px），与 CSS 中的 `.zx-tree__row` 保持一致。 */
+export const TREE_ROW_HEIGHT = 28;
+/** 视口上下各多渲染的行数，与 `FileTable` 保持一致。 */
+export const TREE_OVERSCAN = 12;
 
 /** 根、当前目录及其祖先，保证当前选择在树中可见。 */
 function defaultExpanded(root: TreeNode, currentDir: string): Set<string> {
@@ -33,89 +41,80 @@ function defaultExpanded(root: TreeNode, currentDir: string): Set<string> {
   return expanded;
 }
 
-interface TreeItemProps {
+interface TreeRowProps {
   node: TreeNode;
   label: string;
   depth: number;
-  currentDir: string;
-  expanded: Set<string>;
-  onToggle: (path: string) => void;
-  onSelect: (path: string) => void;
+  current: boolean;
+  open: boolean;
+  top: number;
+  height: number;
+  onToggle: () => void;
+  onSelect: () => void;
 }
 
-function TreeItem({
+function TreeRow({
   node,
   label,
   depth,
-  currentDir,
-  expanded,
+  current,
+  open,
+  top,
+  height,
   onToggle,
   onSelect,
-}: TreeItemProps) {
+}: TreeRowProps) {
   const t = useT();
   const hasChildren = node.dirs.length > 0;
-  const open = expanded.has(node.path);
-  const current = currentDir === node.path;
 
   return (
-    <li className="zx-tree__branch">
-      <div
-        className={`zx-tree__row${current ? " zx-tree__row--current" : ""}`}
-        style={{ paddingLeft: `${8 + depth * 14}px` }}
-      >
-        {hasChildren ? (
-          <button
-            type="button"
-            className={`zx-tree__twisty${
-              open ? " zx-tree__twisty--open" : ""
-            }`}
-            aria-expanded={open}
-            aria-label={
-              open
-                ? t("view.collapse", { name: label })
-                : t("view.expand", { name: label })
-            }
-            onClick={() => onToggle(node.path)}
-          >
-            <ChevronIcon />
-          </button>
-        ) : (
-          <span className="zx-tree__twisty-space" aria-hidden="true" />
-        )}
-
+    <div
+      className={`zx-tree__row${current ? " zx-tree__row--current" : ""}`}
+      data-tree-row={node.path}
+      style={{
+        height: `${height}px`,
+        transform: `translateY(${top}px)`,
+        paddingLeft: `${8 + depth * 14}px`,
+      }}
+    >
+      {hasChildren ? (
         <button
           type="button"
-          className="zx-tree__label"
-          title={node.path === "" ? label : node.path}
-          aria-current={current ? "location" : undefined}
-          onClick={() => onSelect(node.path)}
+          className={`zx-tree__twisty${open ? " zx-tree__twisty--open" : ""}`}
+          aria-expanded={open}
+          aria-label={
+            open
+              ? t("view.collapse", { name: label })
+              : t("view.expand", { name: label })
+          }
+          onClick={onToggle}
         >
-          <FolderIcon />
-          <span className="zx-tree__name">{label}</span>
+          <ChevronIcon />
         </button>
-      </div>
-
-      {hasChildren && open && (
-        <ul className="zx-tree__children">
-          {node.dirs.map((child) => (
-            <TreeItem
-              key={child.path}
-              node={child}
-              label={child.name}
-              depth={depth + 1}
-              currentDir={currentDir}
-              expanded={expanded}
-              onToggle={onToggle}
-              onSelect={onSelect}
-            />
-          ))}
-        </ul>
+      ) : (
+        <span className="zx-tree__twisty-space" aria-hidden="true" />
       )}
-    </li>
+
+      <button
+        type="button"
+        className="zx-tree__label"
+        title={node.path === "" ? label : node.path}
+        aria-current={current ? "location" : undefined}
+        onClick={onSelect}
+      >
+        <FolderIcon />
+        <span className="zx-tree__name">{label}</span>
+      </button>
+    </div>
   );
 }
 
-/** 左侧 220px 目录树；只渲染目录节点。 */
+/**
+ * 左侧 220px 目录树；只渲染目录节点。
+ *
+ * 展开状态先扁平化为可见行，再交给 `@tanstack/react-virtual` 只挂载视口
+ * 附近的行，避免大量目录展开时把整棵树写进 DOM。
+ */
 export function DirectoryTree({
   root,
   rootLabel,
@@ -123,6 +122,8 @@ export function DirectoryTree({
   onSelect,
 }: DirectoryTreeProps) {
   const t = useT();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const viewportHeight = useViewportHeight(scrollRef);
   const [expanded, setExpanded] = useState<Set<string>>(() =>
     defaultExpanded(root, currentDir),
   );
@@ -151,6 +152,27 @@ export function DirectoryTree({
     });
   }, [currentDir]);
 
+  const rows = useMemo(
+    () => flattenVisible(root, expanded),
+    [root, expanded],
+  );
+
+  const rowVirtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => TREE_ROW_HEIGHT,
+    overscan: TREE_OVERSCAN,
+  });
+
+  const limits = computeWindow(
+    rows.length,
+    TREE_ROW_HEIGHT,
+    viewportHeight,
+    TREE_OVERSCAN,
+  );
+  const maxRows = limits.end - limits.start;
+  const virtualItems = rowVirtualizer.getVirtualItems().slice(0, maxRows);
+
   const toggle = (path: string) => {
     setExpanded((previous) => {
       const next = new Set(previous);
@@ -165,17 +187,35 @@ export function DirectoryTree({
 
   return (
     <aside className="zx-tree" aria-label={t("view.tree")}>
-      <ul className="zx-tree__children zx-tree__children--root">
-        <TreeItem
-          node={root}
-          label={rootLabel}
-          depth={0}
-          currentDir={currentDir}
-          expanded={expanded}
-          onToggle={toggle}
-          onSelect={onSelect}
-        />
-      </ul>
+      <div className="zx-tree__viewport" ref={scrollRef}>
+        <div
+          className="zx-tree__canvas"
+          style={{ height: `${rowVirtualizer.getTotalSize()}px` }}
+        >
+          {virtualItems.map((virtualRow) => {
+            const row = rows[virtualRow.index];
+            if (row === undefined) {
+              return null;
+            }
+            const { node, depth } = row;
+
+            return (
+              <TreeRow
+                key={virtualRow.key}
+                node={node}
+                label={node.path === "" ? rootLabel : node.name}
+                depth={depth}
+                current={currentDir === node.path}
+                open={expanded.has(node.path)}
+                top={virtualRow.start}
+                height={virtualRow.size}
+                onToggle={() => toggle(node.path)}
+                onSelect={() => onSelect(node.path)}
+              />
+            );
+          })}
+        </div>
+      </div>
     </aside>
   );
 }

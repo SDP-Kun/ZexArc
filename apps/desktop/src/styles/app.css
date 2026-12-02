@@ -526,26 +526,36 @@
 }
 
 .zx-tree {
+  display: flex;
   flex: none;
+  flex-direction: column;
   width: 220px;
-  /* 左侧多留 8px，避免缩放手柄盖住展开箭头。 */
-  padding: 6px 6px 6px calc(6px + var(--zx-resize-grip));
-  overflow-y: auto;
+  min-height: 0;
   border-right: 1px solid var(--zx-border);
   background: var(--zx-panel);
   user-select: none;
 }
 
-.zx-tree__children {
-  padding: 0;
-  margin: 0;
-  list-style: none;
+.zx-tree__viewport {
+  flex: 1;
+  min-height: 0;
+  /* 左侧多留 8px，避免缩放手柄盖住展开箭头。 */
+  padding: 6px 6px 6px calc(6px + var(--zx-resize-grip));
+  overflow-y: auto;
+}
+
+.zx-tree__canvas {
+  position: relative;
+  width: 100%;
 }
 
 .zx-tree__row {
+  position: absolute;
+  top: 0;
+  left: 0;
   display: flex;
   align-items: center;
-  height: 28px;
+  width: 100%;
   padding-right: 6px;
   border-radius: 6px;
   color: var(--zx-text);
