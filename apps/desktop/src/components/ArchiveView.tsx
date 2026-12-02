@@ -63,6 +63,7 @@ export function ArchiveView({
         <div className="zx-archive__pane">
           <FileTable
             entries={rows}
+            onOpenDir={onNavigate}
             onOpenEntry={onOpenEntry}
             onExtractEntry={onExtractEntry}
           />

@@ -16,6 +16,7 @@ describe("OpenExecutableDialog", () => {
   it("shows the full entry path and the safety warning", () => {
     render(
       <OpenExecutableDialog
+        archiveName="sample.zip"
         entryPath="tools/Windows/Installer.BAT"
         onRunInTemp={() => undefined}
         onRunInFolder={() => undefined}
@@ -29,6 +30,7 @@ describe("OpenExecutableDialog", () => {
       "aria-describedby",
       "zx-open-executable-warning",
     );
+    expect(screen.getByText("sample.zip")).toBeInTheDocument();
     expect(
       screen.getByText("tools/Windows/Installer.BAT"),
     ).toBeInTheDocument();
@@ -42,6 +44,7 @@ describe("OpenExecutableDialog", () => {
   it("focuses Cancel by default instead of a run action", () => {
     render(
       <OpenExecutableDialog
+        archiveName="sample.zip"
         entryPath="setup.exe"
         onRunInTemp={() => undefined}
         onRunInFolder={() => undefined}
@@ -59,6 +62,7 @@ describe("OpenExecutableDialog", () => {
 
     render(
       <OpenExecutableDialog
+        archiveName="sample.zip"
         entryPath="setup.exe"
         onRunInTemp={onRunInTemp}
         onRunInFolder={onRunInFolder}
@@ -89,6 +93,7 @@ describe("OpenExecutableDialog", () => {
 
     render(
       <OpenExecutableDialog
+        archiveName="sample.zip"
         entryPath="setup.exe"
         busy
         onRunInTemp={onRunInTemp}
@@ -111,6 +116,7 @@ describe("OpenExecutableDialog", () => {
   it("shows a localised error without closing the dialog", () => {
     render(
       <OpenExecutableDialog
+        archiveName="sample.zip"
         entryPath="setup.exe"
         error={{ kind: "Io", entry: null }}
         onRunInTemp={() => undefined}

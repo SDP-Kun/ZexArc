@@ -23,6 +23,15 @@ const EXECUTABLE_EXTENSIONS = [
   "application",
   "appref-ms",
   "reg",
+  "vbe",
+  "jar",
+  "chm",
+  "settingcontent-ms",
+  "msix",
+  "appx",
+  "appxbundle",
+  "msixbundle",
+  "appinstaller",
 ] as const;
 
 describe("isExecutableEntryPath", () => {
@@ -38,6 +47,12 @@ describe("isExecutableEntryPath", () => {
     expect(isExecutableEntryPath("scripts/Build.BaT")).toBe(true);
     expect(isExecutableEntryPath("archive/run.ps1")).toBe(true);
     expect(isExecutableEntryPath("archive/SETUP.APPREF-MS")).toBe(true);
+  });
+
+  it("ignores trailing dots and spaces like Windows", () => {
+    expect(isExecutableEntryPath("setup.exe.")).toBe(true);
+    expect(isExecutableEntryPath("setup.exe   ")).toBe(true);
+    expect(isExecutableEntryPath("payload.jar.")).toBe(true);
   });
 
   it("does not flag ordinary files or lookalike suffixes", () => {

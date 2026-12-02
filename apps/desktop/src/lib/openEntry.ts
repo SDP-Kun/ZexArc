@@ -25,6 +25,15 @@ const EXECUTABLE_EXTENSIONS = new Set([
   "application",
   "appref-ms",
   "reg",
+  "vbe",
+  "jar",
+  "chm",
+  "settingcontent-ms",
+  "msix",
+  "appx",
+  "appxbundle",
+  "msixbundle",
+  "appinstaller",
 ]);
 
 /** 取路径最后一段的文件名（归档路径固定使用 `/`，同时容忍 `\`）。 */
@@ -44,7 +53,8 @@ function fileName(path: string): string {
  * 文件处理，由后端在解压阶段报错。
  */
 export function isExecutableEntryPath(path: string): boolean {
-  const name = fileName(path);
+  // 与后端一致：Windows 会忽略文件名末尾的空格和点。
+  const name = fileName(path).replace(/[ .]+$/, "");
   const dot = name.lastIndexOf(".");
   if (dot < 0 || dot === name.length - 1) {
     return false;

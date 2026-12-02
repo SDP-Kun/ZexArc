@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
 use zex_core::error::{ArchiveError, ErrorKind};
-use zex_core::extract::{extract, ConflictPolicy, ExtractOptions, ExtractReport};
+use zex_core::extract::{allow_long_path, extract, ConflictPolicy, ExtractOptions, ExtractReport};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::progress::{CancelToken, ProgressSink};
@@ -30,8 +30,6 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(33);
 pub struct AppState {
     /// 正在运行的解压任务的（任务 id, 取消令牌）；空闲时为 `None`。
     pub cancel: Mutex<Option<(u64, CancelToken)>>,
-    /// 单调递增的任务 id，用于区分先后重叠的解压调用。
-    next_task_id: AtomicU64,
 }
 
 impl AppState {
@@ -129,6 +127,9 @@ pub struct ExtractRequest {
     /// 文件与目录的唯一依据。
     #[serde(default)]
     pub entries: Option<Vec<String>>,
+    /// 前端生成的任务 id；取消时用它匹配，防止迟到的取消命中新任务。
+    #[serde(default)]
+    pub task_id: u64,
 }
 
 /// 列出归档条目。
@@ -146,7 +147,7 @@ pub async fn extract_archive(
     request: ExtractRequest,
 ) -> Result<ExtractReport, ArchiveErrorDto> {
     let cancel = CancelToken::new();
-    let task_id = state.next_task_id.fetch_add(1, Ordering::Relaxed);
+    let task_id = request.task_id;
     *state.cancel_slot() = Some((task_id, cancel.clone()));
 
     let task = tauri::async_runtime::spawn_blocking(move || {
@@ -169,13 +170,27 @@ pub async fn extract_archive(
     }
 }
 
-/// 取消当前解压任务；没有任务时无副作用。
+/// 取消指定解压任务；task id 不匹配时无副作用。
 #[tauri::command]
-pub fn cancel_extract(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Some((_, token)) = state.cancel_slot().take() {
-        token.cancel();
-    }
+pub fn cancel_extract(state: tauri::State<'_, AppState>, task_id: u64) -> Result<(), String> {
+    cancel_task(&mut state.cancel_slot(), task_id);
     Ok(())
+}
+
+/// 仅当槽中的任务 id 匹配时取出令牌并取消。
+///
+/// 迟到的取消不能命中已经开始的新任务，因此 id 必须精确匹配。
+fn cancel_task(slot: &mut Option<(u64, CancelToken)>, task_id: u64) -> bool {
+    if slot
+        .as_ref()
+        .is_some_and(|(current, _)| *current == task_id)
+    {
+        if let Some((_, token)) = slot.take() {
+            token.cancel();
+        }
+        return true;
+    }
+    false
 }
 
 /// 在系统文件管理器中打开目录；仅接受已存在的目录。
@@ -195,16 +210,84 @@ pub fn open_folder(path: String) -> Result<(), ArchiveErrorDto> {
     })
 }
 
+/// Windows 会通过默认处理器执行这些扩展名。
+///
+/// 前端 `openEntry.ts` 使用同一集合；后端列表是最终防线，新增项必须两边同步。
+const EXECUTABLE_EXTENSIONS: &[&str] = &[
+    "exe",
+    "bat",
+    "cmd",
+    "com",
+    "scr",
+    "msi",
+    "ps1",
+    "vbs",
+    "hta",
+    "lnk",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "cpl",
+    "msc",
+    "pif",
+    "application",
+    "appref-ms",
+    "reg",
+    "vbe",
+    "jar",
+    "chm",
+    "settingcontent-ms",
+    "msix",
+    "appx",
+    "appxbundle",
+    "msixbundle",
+    "appinstaller",
+];
+
+/// 扩展名是否属于需要用户确认的可执行类型。
+///
+/// 只看最后一段扩展名，大小写不敏感；尾部的空格和点会被忽略，防止
+/// `setup.exe.` / `setup.exe ` 这类名字绕过检查。
+fn is_executable_name(name: &str) -> bool {
+    let file_name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let trimmed = file_name.trim_end_matches([' ', '.']);
+    let Some((_, extension)) = trimmed.rsplit_once('.') else {
+        return false;
+    };
+
+    EXECUTABLE_EXTENSIONS
+        .iter()
+        .any(|candidate| extension.eq_ignore_ascii_case(candidate))
+}
+
+/// 未确认的可执行条目必须在任何临时目录创建 / 解压之前拒绝。
+fn ensure_entry_execution(entry: &str, allow_execute: bool) -> Result<(), ArchiveError> {
+    if is_executable_name(entry) && !allow_execute {
+        return Err(ArchiveError::new(
+            ErrorKind::Unsupported,
+            "executable entry requires confirmation",
+        )
+        .with_entry(entry));
+    }
+    Ok(())
+}
+
 /// 解压单条到应用缓存下的唯一临时目录，再用系统默认程序打开。
 ///
 /// 目标目录形如 `<app_cache_dir>/open/<时间戳>-<pid>-<计数器>/`；每次调用都
 /// 使用新目录，互不覆盖。缓存目录只在启动时清理超过 24 小时的旧目录。
+/// `allow_execute` 只在用户于确认框中选择运行后为 `true`；可执行条目
+/// 在任何其他情况下都会被拒绝，且不会创建临时目录或读取归档。
 #[tauri::command]
 pub async fn open_entry(
     app: AppHandle,
     archive: String,
     entry: String,
+    allow_execute: bool,
 ) -> Result<(), ArchiveErrorDto> {
+    ensure_entry_execution(&entry, allow_execute).map_err(ArchiveErrorDto::from)?;
+
     let cache = app.path().app_cache_dir().map_err(|error| {
         eprintln!("zex-arch: failed to resolve cache dir: {error}");
         io_error_dto(None)
@@ -227,11 +310,11 @@ pub async fn open_entry(
     let path = match extracted {
         Ok(Ok(path)) => path,
         Ok(Err(error)) => {
-            let _ = fs::remove_dir(&dest);
+            let _ = fs::remove_dir_all(&dest);
             return Err(ArchiveErrorDto::from(error));
         }
         Err(error) => {
-            let _ = fs::remove_dir(&dest);
+            let _ = fs::remove_dir_all(&dest);
             eprintln!("zex-arch: open entry task failed: {error}");
             return Err(io_error_dto(None));
         }
@@ -280,7 +363,7 @@ pub async fn open_entry_in(
         }
     };
 
-    Ok(path.display().to_string())
+    Ok(allow_long_path(path).display().to_string())
 }
 
 /// 用系统默认程序打开一个已存在的文件；只接受绝对路径。
@@ -319,13 +402,21 @@ fn is_https_url(url: &str) -> bool {
 /// 都按 `Io` 拒绝，前端只需展示 `errors.Io`。
 fn resolve_openable(path: &str) -> Result<PathBuf, ArchiveErrorDto> {
     let candidate = Path::new(path);
-    if !candidate.is_absolute() || !candidate.is_file() {
+    if !candidate.is_absolute() {
         return Err(ArchiveErrorDto {
             kind: "Io".to_owned(),
             entry: Some(path.to_owned()),
         });
     }
-    Ok(candidate.to_path_buf())
+
+    let candidate = allow_long_path(candidate.to_path_buf());
+    if !candidate.is_file() {
+        return Err(ArchiveErrorDto {
+            kind: "Io".to_owned(),
+            entry: Some(path.to_owned()),
+        });
+    }
+    Ok(candidate)
 }
 
 /// 调用系统默认程序；路径始终作为单独参数传递，不拼接 shell 字符串。
@@ -941,6 +1032,79 @@ mod tests {
 
         cleanup_open_dirs_older_than(root.path(), Duration::ZERO);
         assert!(!recent.exists());
+    }
+
+    #[test]
+    fn executable_names_require_confirmation_case_insensitively() {
+        for extension in [
+            "exe",
+            "bat",
+            "cmd",
+            "com",
+            "scr",
+            "msi",
+            "ps1",
+            "vbs",
+            "hta",
+            "lnk",
+            "js",
+            "jse",
+            "wsf",
+            "wsh",
+            "cpl",
+            "msc",
+            "pif",
+            "application",
+            "appref-ms",
+            "reg",
+            "vbe",
+            "jar",
+            "chm",
+            "settingcontent-ms",
+            "msix",
+            "appx",
+            "appxbundle",
+            "msixbundle",
+            "appinstaller",
+        ] {
+            assert!(
+                is_executable_name(&format!("tools/setup.{extension}")),
+                "{extension}"
+            );
+        }
+
+        assert!(is_executable_name("SETUP.EXE"));
+        assert!(is_executable_name("setup.exe."));
+        assert!(is_executable_name("setup.exe   "));
+        assert!(!is_executable_name("notes.exe.txt"));
+        assert!(!is_executable_name("no-extension"));
+        assert!(!is_executable_name("nested/folder/"));
+    }
+
+    #[test]
+    fn unconfirmed_executables_are_refused_before_extraction() {
+        for entry in ["setup.vbe", "payload.jar"] {
+            let error = ensure_entry_execution(entry, false).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Unsupported);
+            assert_eq!(error.entry.as_deref(), Some(entry));
+        }
+
+        assert!(ensure_entry_execution("setup.vbe", true).is_ok());
+        assert!(ensure_entry_execution("notes.txt", false).is_ok());
+    }
+
+    #[test]
+    fn cancel_only_matches_the_requested_task_id() {
+        let first = CancelToken::new();
+        let mut slot = Some((7, first.clone()));
+
+        assert!(!cancel_task(&mut slot, 8));
+        assert!(!first.is_cancelled());
+        assert_eq!(slot.as_ref().map(|(id, _)| *id), Some(7));
+
+        assert!(cancel_task(&mut slot, 7));
+        assert!(first.is_cancelled());
+        assert!(slot.is_none());
     }
 
     #[test]

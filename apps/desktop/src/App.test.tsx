@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -136,9 +137,40 @@ describe("open entry", () => {
     fireEvent.doubleClick(await screen.findByText("readme.txt"));
 
     await waitFor(() => {
-      expect(mocks.openEntry).toHaveBeenCalledWith(ARCHIVE, "readme.txt");
+      expect(mocks.openEntry).toHaveBeenCalledWith(
+        ARCHIVE,
+        "readme.txt",
+        false,
+      );
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("shows a toast when a plain file cannot be opened", async () => {
+    mocks.openEntry.mockRejectedValueOnce({ kind: "Corrupt", entry: null });
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("readme.txt"));
+
+    const toast = await screen.findByRole("alert");
+    expect(toast).toHaveTextContent("The archive is corrupted");
+
+    fireEvent.click(within(toast).getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("drops the confirmation when another archive replaces the current one", async () => {
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    act(() => {
+      useArchiveStore.setState({ archivePath: "C:\\archives\\other.zip" });
+    });
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.openEntry).not.toHaveBeenCalled();
   });
 
   it("asks before running an executable and cancels without commands", async () => {
@@ -152,6 +184,7 @@ describe("open entry", () => {
 
     const dialog = screen.getByRole("dialog");
     expect(dialog).toBeInTheDocument();
+    expect(within(dialog).getByText("sample.zip")).toBeInTheDocument();
     expect(within(dialog).getByText("setup.BAT")).toBeInTheDocument();
     expect(mocks.openEntry).not.toHaveBeenCalled();
 
@@ -174,7 +207,11 @@ describe("open entry", () => {
     );
 
     await waitFor(() => {
-      expect(mocks.openEntry).toHaveBeenCalledWith(ARCHIVE, "setup.BAT");
+      expect(mocks.openEntry).toHaveBeenCalledWith(
+        ARCHIVE,
+        "setup.BAT",
+        true,
+      );
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();

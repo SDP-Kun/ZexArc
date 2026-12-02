@@ -20,6 +20,7 @@ export type ArchiveStatus =
   | "idle"
   | "loading"
   | "extracting"
+  | "cancelling"
   | "ready"
   | "error";
 
@@ -90,8 +91,34 @@ export interface ArchiveState {
  */
 let extractRun = 0;
 
+/** 当前在途的解压 promise；取消时等待它真正结束（含后端清理）。 */
+let extractInFlight: Promise<void> | null = null;
+
+/** 当前在途任务的前端 id；与 Rust 侧取消令牌一一对应。 */
+let extractTaskId: number | null = null;
+
+/** 取消时等待后端清理的最长时间；超时后仍保持 `cancelling`。 */
+const CANCEL_SETTLE_TIMEOUT_MS = 5_000;
+
 /** 打开归档的请求代次；后发的请求覆盖先发的请求。 */
 let openRun = 0;
+
+/** 等待 `promise` 结束，但最多等 `ms`；返回是否在超时前结束。 */
+function settleWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void promise.then(
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+    );
+  });
+}
 
 type SetState = (
   partial:
@@ -110,13 +137,13 @@ async function runExtract(
   get: () => ArchiveState,
   dest: string,
   entries: string[] | null,
+  run: number,
 ): Promise<void> {
   const archivePath = get().archivePath;
   if (archivePath === null || get().status !== "ready") {
     return;
   }
 
-  const run = ++extractRun;
   const settings = useSettingsStore.getState();
   let unlisten: (() => void) | null = null;
 
@@ -147,6 +174,7 @@ async function runExtract(
     const report = await extractArchive(archivePath, {
       dest,
       conflict: settings.conflict,
+      task_id: run,
       ...(entries === null ? {} : { entries }),
     });
     if (run !== extractRun) {
@@ -193,6 +221,40 @@ async function runExtract(
   }
 }
 
+/**
+ * 启动一次解压并记录在途 promise / 任务 id。
+ *
+ * 同一时间只允许一个解压；取消未完成时新调用返回旧的 promise，而不是
+ * 启动第二个任务。
+ */
+function startExtract(
+  set: SetState,
+  get: () => ArchiveState,
+  dest: string,
+  entries: string[] | null,
+): Promise<void> {
+  if (extractInFlight !== null) {
+    return extractInFlight;
+  }
+
+  const run = ++extractRun;
+  const taskId = run;
+  const promise = runExtract(set, get, dest, entries, run).finally(() => {
+    if (extractInFlight === promise) {
+      extractInFlight = null;
+      extractTaskId = null;
+      // 取消超时后由这里在真正的清理结束后回到 ready。
+      if (get().status === "cancelling") {
+        set({ status: "ready", progress: null, task: null, error: null });
+      }
+    }
+  });
+
+  extractInFlight = promise;
+  extractTaskId = taskId;
+  return promise;
+}
+
 export const useArchiveStore = create<ArchiveState>((set, get) => ({
   entries: [],
   status: "idle",
@@ -205,7 +267,7 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
   currentDir: "",
 
   openArchive: async (path) => {
-    if (get().status === "extracting") {
+    if (get().status === "extracting" || get().status === "cancelling") {
       return;
     }
 
@@ -249,13 +311,13 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     }
   },
 
-  extractTo: (dest) => runExtract(set, get, dest, null),
+  extractTo: (dest) => startExtract(set, get, dest, null),
 
   extractSelected: (paths, dest) => {
     if (paths.length === 0) {
       return Promise.resolve();
     }
-    return runExtract(set, get, dest, paths);
+    return startExtract(set, get, dest, paths);
   },
 
   retryTask: () => {
@@ -263,29 +325,46 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     if (task === null || task.status !== "error") {
       return Promise.resolve();
     }
-    return runExtract(set, get, task.dest, task.entries);
+    return startExtract(set, get, task.dest, task.entries);
   },
 
   cancel: async () => {
+    if (get().status === "cancelling") {
+      if (extractInFlight !== null) {
+        await settleWithin(extractInFlight, CANCEL_SETTLE_TIMEOUT_MS);
+      }
+      return;
+    }
+
     if (get().status !== "extracting") {
       return;
     }
 
-    // 先递增代次，让即将到来的拒绝结果与进度事件被忽略。
-    extractRun += 1;
-    set({
-      status: "ready",
-      error: null,
-      progress: null,
-      task: null,
-    });
+    const taskId = extractTaskId;
+    const promise = extractInFlight;
 
-    try {
-      await cancelExtract();
-    } catch (error) {
-      // 取消失败不该把用户留在错误对话框里；记录到 console 即可。
-      toArchiveErrorDto(error);
+    // 先递增代次，让即将到来的进度事件与结果不再写状态。
+    extractRun += 1;
+    set({ status: "cancelling", error: null });
+
+    if (taskId !== null) {
+      try {
+        await cancelExtract(taskId);
+      } catch (error) {
+        // 取消失败不该把用户留在错误对话框里；记录到 console 即可。
+        toArchiveErrorDto(error);
+      }
     }
+
+    if (promise === null) {
+      set({ status: "ready", progress: null, task: null, error: null });
+      return;
+    }
+
+    // 最多等 5 秒；超时也返回 ready 以解除关闭等待，但 in-flight promise
+    // 仍然存在，startExtract 会拒绝启动新任务，直到真正的清理结束。
+    await settleWithin(promise, CANCEL_SETTLE_TIMEOUT_MS);
+    set({ status: "ready", progress: null, task: null, error: null });
   },
 
   dismissTask: () => set({ task: null, progress: null }),

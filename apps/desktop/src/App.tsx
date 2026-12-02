@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ArchiveView } from "./components/ArchiveView";
 import { EmptyState } from "./components/EmptyState";
+import { ErrorToast } from "./components/ErrorToast";
 import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { SettingsView } from "./components/SettingsView";
@@ -58,17 +59,33 @@ export default function App() {
   /** 等待用户确认的可执行条目；`null` 表示没有待确认的条目。 */
   const [pendingExecutable, setPendingExecutable] = useState<{
     entry: Entry;
+    archivePath: string;
+    archiveName: string;
     error: ArchiveErrorDto | null;
     busy: boolean;
   } | null>(null);
+  /** 非可执行条目打开失败时显示的错误 toast。 */
+  const [openError, setOpenError] = useState<ArchiveErrorDto | null>(null);
+  /** 可执行条目的解压 / 打开命令是否在途（即使对话框因换包被清掉也保留）。 */
+  const [executableBusy, setExecutableBusy] = useState(false);
   /** 同步守卫：状态更新前的重复点击也不能再次发命令。 */
   const openingExecutableRef = useRef(false);
   /** 当前整页视图；设置页替换工具栏与文件区。 */
   const [view, setView] = useState<"archive" | "settings">("archive");
 
-  const hasArchive = status === "ready" || status === "extracting";
-  const busy = status === "loading" || status === "extracting";
+  const hasArchive =
+    status === "ready" || status === "extracting" || status === "cancelling";
+  const busy =
+    status === "loading" ||
+    status === "extracting" ||
+    status === "cancelling";
   const archiveName = useMemo(() => baseName(archivePath), [archivePath]);
+
+  // 归档切换 / 开始打开新归档时，旧归档的待确认条目与错误提示必须立即失效。
+  useEffect(() => {
+    setPendingExecutable(null);
+    setOpenError(null);
+  }, [archivePath]);
 
   // 拖入窗口的 .zip / .tar 直接打开；其他文件忽略。
   useEffect(() => {
@@ -144,20 +161,21 @@ export default function App() {
 
   /** 解压到缓存临时目录并用系统默认程序打开。 */
   const runInTemp = async () => {
-    if (
-      archivePath === null ||
-      pendingExecutable === null ||
-      openingExecutableRef.current
-    ) {
+    if (pendingExecutable === null || openingExecutableRef.current) {
       return;
     }
 
     openingExecutableRef.current = true;
+    setExecutableBusy(true);
     setPendingExecutable((current) =>
       current === null ? null : { ...current, error: null, busy: true },
     );
     try {
-      await openEntry(archivePath, pendingExecutable.entry.path);
+      await openEntry(
+        pendingExecutable.archivePath,
+        pendingExecutable.entry.path,
+        true,
+      );
       setPendingExecutable(null);
     } catch (openError) {
       setPendingExecutable((current) =>
@@ -171,20 +189,18 @@ export default function App() {
       );
     } finally {
       openingExecutableRef.current = false;
+      setExecutableBusy(false);
     }
   };
 
   /** 选择目录、解压到该目录，再打开落盘文件。 */
   const runInFolder = async () => {
-    if (
-      archivePath === null ||
-      pendingExecutable === null ||
-      openingExecutableRef.current
-    ) {
+    if (pendingExecutable === null || openingExecutableRef.current) {
       return;
     }
 
     openingExecutableRef.current = true;
+    setExecutableBusy(true);
     setPendingExecutable((current) =>
       current === null ? null : { ...current, error: null, busy: true },
     );
@@ -197,7 +213,7 @@ export default function App() {
         return;
       }
       const path = await openEntryIn(
-        archivePath,
+        pendingExecutable.archivePath,
         pendingExecutable.entry.path,
         dest,
       );
@@ -215,6 +231,7 @@ export default function App() {
       );
     } finally {
       openingExecutableRef.current = false;
+      setExecutableBusy(false);
     }
   };
 
@@ -231,25 +248,35 @@ export default function App() {
     }
 
     if (isExecutableEntryPath(entry.path)) {
-      setPendingExecutable({ entry, error: null, busy: false });
+      setPendingExecutable({
+        entry,
+        archivePath,
+        archiveName: baseName(archivePath),
+        error: null,
+        busy: false,
+      });
       return;
     }
 
-    void openEntry(archivePath, entry.path).catch((openError: unknown) => {
-      // 普通文件没有确认框可承载错误；保底只写日志，避免静默吞掉。
-      console.error(
-        "zex-arch: failed to open entry",
-        entry.path,
-        toArchiveErrorDto(openError),
-      );
-    });
+    void openEntry(archivePath, entry.path, false)
+      .then(() => setOpenError(null))
+      .catch((openError: unknown) => {
+        const dto = toArchiveErrorDto(openError);
+        console.error("zex-arch: failed to open entry", entry.path, dto);
+        setOpenError(dto);
+      });
   };
 
   return (
     <div className="app-shell zx-app">
       <TitleBar
         archivePath={archivePath}
-        running={status === "extracting"}
+        running={
+          status === "extracting" ||
+          status === "cancelling" ||
+          pendingExecutable?.busy === true ||
+          executableBusy
+        }
         onCancelRunning={cancel}
       />
       {view === "settings" ? (
@@ -289,12 +316,19 @@ export default function App() {
       <ProgressDialog />
       {pendingExecutable !== null && (
         <OpenExecutableDialog
+          archiveName={pendingExecutable.archiveName}
           entryPath={pendingExecutable.entry.path}
           error={pendingExecutable.error}
           busy={pendingExecutable.busy}
           onRunInTemp={() => void runInTemp()}
           onRunInFolder={() => void runInFolder()}
           onCancel={cancelExecutable}
+        />
+      )}
+      {openError !== null && (
+        <ErrorToast
+          error={openError}
+          onDismiss={() => setOpenError(null)}
         />
       )}
     </div>

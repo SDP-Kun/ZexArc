@@ -459,7 +459,7 @@ impl Write for EntryWriter<'_> {
 /// 对同一路径重复调用；UNC 路径使用 `\\?\UNC\server\share` 形式。
 /// `ArcPath` 已保证各段不含 `.` / `..`，因此 verbatim 前缀不会改变路径语义。
 #[cfg(windows)]
-fn allow_long_path(path: PathBuf) -> PathBuf {
+pub fn allow_long_path(path: PathBuf) -> PathBuf {
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
     // `\\?\`
@@ -494,7 +494,7 @@ fn allow_long_path(path: PathBuf) -> PathBuf {
 
 /// 非 Windows 平台不做长路径处理。
 #[cfg(not(windows))]
-fn allow_long_path(path: PathBuf) -> PathBuf {
+pub fn allow_long_path(path: PathBuf) -> PathBuf {
     path
 }
 

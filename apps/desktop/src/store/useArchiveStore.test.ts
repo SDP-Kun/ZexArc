@@ -193,7 +193,11 @@ describe("extractTo", () => {
 
     expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
       path: LISTING.path,
-      request: { dest: "D:\\output", conflict: "overwrite" },
+      request: expect.objectContaining({
+        dest: "D:\\output",
+        conflict: "overwrite",
+        task_id: expect.any(Number),
+      }),
     });
   });
 
@@ -214,7 +218,11 @@ describe("extractTo", () => {
 
     expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
       path: LISTING.path,
-      request: { dest: "D:\\output", conflict: "skip" },
+      request: expect.objectContaining({
+        dest: "D:\\output",
+        conflict: "skip",
+        task_id: expect.any(Number),
+      }),
     });
   });
 
@@ -261,11 +269,12 @@ describe("extractSelected", () => {
 
     expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
       path: LISTING.path,
-      request: {
+      request: expect.objectContaining({
         dest: "D:\\output",
         conflict: "overwrite",
         entries: ["nested/中文.txt"],
-      },
+        task_id: expect.any(Number),
+      }),
     });
     expect(useArchiveStore.getState().status).toBe("ready");
   });
@@ -329,11 +338,12 @@ describe("extractSelected", () => {
     expect(extractCalls).toHaveLength(2);
     expect(extractCalls[1]?.[1]).toEqual({
       path: LISTING.path,
-      request: {
+      request: expect.objectContaining({
         dest: "D:\\output",
         conflict: "overwrite",
         entries: ["a.txt"],
-      },
+        task_id: expect.any(Number),
+      }),
     });
     expect(useArchiveStore.getState().task?.status).toBe("done");
     expect(consoleError).toHaveBeenCalled();
@@ -341,15 +351,11 @@ describe("extractSelected", () => {
 });
 
 describe("cancel", () => {
-  it("asks the backend to cancel and returns to the ready state", async () => {
-    let handler: ProgressHandler | undefined;
-    listenMock.mockImplementation(
-      async (_event: string, callback: ProgressHandler) => {
-        handler = callback;
-        return vi.fn();
-      },
-    );
-
+  async function cancelableExtraction(): Promise<{
+    extraction: Promise<void>;
+    cancelPromise: () => Promise<void>;
+    rejectExtract: (reason: unknown) => void;
+  }> {
     let rejectExtract: (reason: unknown) => void = () => undefined;
     const pending = new Promise((_resolve, reject) => {
       rejectExtract = reject;
@@ -369,22 +375,72 @@ describe("cancel", () => {
     });
 
     await useArchiveStore.getState().openArchive(LISTING.path);
-    const extraction = useArchiveStore.getState().extractTo("D:\\output");
-    await vi.waitFor(() => expect(handler).toBeDefined());
 
-    await useArchiveStore.getState().cancel();
+    return {
+      extraction: useArchiveStore.getState().extractTo("D:\\output"),
+      cancelPromise: () => useArchiveStore.getState().cancel(),
+      rejectExtract,
+    };
+  }
 
-    expect(invokeMock).toHaveBeenCalledWith("cancel_extract");
+  it("waits for cleanup and refuses a new extraction while cancelling", async () => {
+    const { extraction, cancelPromise, rejectExtract } =
+      await cancelableExtraction();
+    await vi.waitFor(() =>
+      expect(useArchiveStore.getState().status).toBe("extracting"),
+    );
+
+    const cancellation = cancelPromise();
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("cancel_extract", {
+        taskId: expect.any(Number),
+      }),
+    );
+
+    expect(useArchiveStore.getState().status).toBe("cancelling");
+
+    // 立即再点解压：返回旧的在途 promise，不发起第二个任务。
+    const secondExtraction = useArchiveStore.getState().extractTo("D:\\other");
+    const extractCalls = invokeMock.mock.calls.filter(
+      ([command]) => command === "extract_archive",
+    );
+    expect(extractCalls).toHaveLength(1);
+
+    // 旧命令真正结束后（含后端清理）cancel 才返回 ready。
+    rejectExtract({ kind: "Cancelled", entry: null });
+    await Promise.all([extraction, secondExtraction, cancellation]);
+
     const state = useArchiveStore.getState();
     expect(state.status).toBe("ready");
     expect(state.progress).toBeNull();
     expect(state.task).toBeNull();
+    expect(state.error).toBeNull();
+  });
 
-    // The in-flight command still rejects with `Cancelled`; the store must not
-    // turn a user-initiated cancel into an error dialog.
+  it("keeps cancelling until cleanup settles so close-anyway cannot race", async () => {
+    const { extraction, cancelPromise, rejectExtract } =
+      await cancelableExtraction();
+    await vi.waitFor(() =>
+      expect(useArchiveStore.getState().status).toBe("extracting"),
+    );
+
+    let cancelResolved = false;
+    const cancellation = cancelPromise().then(() => {
+      cancelResolved = true;
+    });
+
+    await vi.waitFor(() =>
+      expect(invokeMock).toHaveBeenCalledWith("cancel_extract", {
+        taskId: expect.any(Number),
+      }),
+    );
+    expect(useArchiveStore.getState().status).toBe("cancelling");
+    expect(cancelResolved).toBe(false);
+
     rejectExtract({ kind: "Cancelled", entry: null });
-    await extraction;
-    expect(useArchiveStore.getState().error).toBeNull();
-    expect(useArchiveStore.getState().task).toBeNull();
+    await Promise.all([extraction, cancellation]);
+
+    expect(cancelResolved).toBe(true);
+    expect(useArchiveStore.getState().status).toBe("ready");
   });
 });

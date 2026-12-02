@@ -28,13 +28,15 @@ export interface ArchiveListing {
 export interface ExtractRequest {
   /** 解压目标目录。 */
   dest: string;
-  /** 目标已存在时的策略；P0 固定覆盖。 */
+  /** 目标已存在时的策略。 */
   conflict?: "overwrite" | "skip";
   /**
    * 只解压这些归档内路径；缺省/`null` 表示全量。
    * 文件按精确路径匹配，目录按 `<path>/` 前缀匹配。
    */
   entries?: string[] | null;
+  /** 本次任务的前端生成 id；取消时后端据此匹配。 */
+  task_id: number;
 }
 
 /** `extract_archive` 的返回值。 */
@@ -135,10 +137,10 @@ export function extractArchive(
   return invokeCommand<ExtractReport>("extract_archive", { path, request });
 }
 
-/** 请求取消正在执行的解压任务；没有任务时后端无副作用。 */
-export async function cancelExtract(): Promise<void> {
+/** 请求取消指定解压任务；task id 不匹配时后端无副作用。 */
+export async function cancelExtract(taskId: number): Promise<void> {
   try {
-    await invoke("cancel_extract");
+    await invoke("cancel_extract", { taskId });
   } catch (error) {
     throw toArchiveError(error);
   }
@@ -162,13 +164,19 @@ export async function openFolder(path: string): Promise<void> {
   }
 }
 
-/** 解压归档内单个条目到缓存临时目录，并用系统默认程序打开。 */
+/**
+ * 解压归档内单个条目到缓存临时目录，并用系统默认程序打开。
+ *
+ * `allowExecute` 只在用户于确认框中选择「运行」后为 true；非可执行条目
+ * 传 false，后端仍会按权威扩展名列表复核。
+ */
 export async function openEntry(
   archive: string,
   entry: string,
+  allowExecute: boolean,
 ): Promise<void> {
   try {
-    await invoke("open_entry", { archive, entry });
+    await invoke("open_entry", { archive, entry, allowExecute });
   } catch (error) {
     throw toArchiveError(error);
   }

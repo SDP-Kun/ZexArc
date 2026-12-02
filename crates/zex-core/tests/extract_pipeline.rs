@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zex_core::extract::{extract, ConflictPolicy, ExtractOptions};
 use zex_core::limits::Limits;
@@ -57,6 +58,22 @@ impl ProgressSink for CancelAfterFirstBytes {
     fn on_bytes(&self, _n: u64) {
         self.0.cancel();
     }
+    fn on_done(&self) {}
+}
+
+/// 在第二个条目开始时取消：第一个覆盖已写入临时文件，但尚未提交。
+struct CancelOnSecondEntry {
+    token: CancelToken,
+    seen: AtomicUsize,
+}
+
+impl ProgressSink for CancelOnSecondEntry {
+    fn on_entry(&self, _path: &str) {
+        if self.seen.fetch_add(1, Ordering::SeqCst) == 1 {
+            self.token.cancel();
+        }
+    }
+    fn on_bytes(&self, _n: u64) {}
     fn on_done(&self) {}
 }
 
@@ -213,6 +230,39 @@ fn cancel_midway_leaves_no_partial_files() {
     .unwrap_err();
     assert_eq!(err.kind, ErrorKind::Cancelled);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn cancel_after_one_overwrite_leaves_original_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "old-a").unwrap();
+    std::fs::write(dir.path().join("b.txt"), "old-b").unwrap();
+    let mut reader = FakeReader::new([("a.txt", b"new-a".to_vec()), ("b.txt", b"new-b".to_vec())]);
+    let token = CancelToken::new();
+    let sink = CancelOnSecondEntry {
+        token: token.clone(),
+        seen: AtomicUsize::new(0),
+    };
+
+    let err = extract(
+        &mut reader,
+        &[entry("a.txt", 5), entry("b.txt", 5)],
+        &opts(dir.path(), ConflictPolicy::Overwrite),
+        &sink,
+        &token,
+    )
+    .unwrap_err();
+
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "old-a"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("b.txt")).unwrap(),
+        "old-b"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }
 
 #[test]

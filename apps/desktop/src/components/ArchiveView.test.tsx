@@ -104,6 +104,15 @@ describe("ArchiveView tree mode", () => {
     expect(screen.getByText("b/")).toBeInTheDocument();
     expect(screen.queryByText("root.txt")).toBeNull();
   });
+
+  it("navigates when a directory row is double-clicked", async () => {
+    render(<Harness />);
+
+    fireEvent.doubleClick(await screen.findByText("alpha/"));
+
+    expect(await screen.findByText("one.txt")).toBeInTheDocument();
+    expect(screen.queryByText("root.txt")).toBeNull();
+  });
 });
 
 describe("ArchiveView browser mode", () => {

@@ -27,6 +27,7 @@ export function ProgressDialog() {
   const task = useArchiveStore((state) => state.task);
   const progress = useArchiveStore((state) => state.progress);
   const archivePath = useArchiveStore((state) => state.archivePath);
+  const cancelling = useArchiveStore((state) => state.status === "cancelling");
   const cancel = useArchiveStore((state) => state.cancel);
   const retryTask = useArchiveStore((state) => state.retryTask);
   const dismissTask = useArchiveStore((state) => state.dismissTask);
@@ -169,6 +170,7 @@ export function ProgressDialog() {
               <button
                 type="button"
                 className="zx-button"
+                disabled={cancelling}
                 onClick={() => void cancel()}
               >
                 {t("common.cancel")}
