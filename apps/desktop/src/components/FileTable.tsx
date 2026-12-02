@@ -1,16 +1,12 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import {
-  useLayoutEffect,
-  useRef,
-  useState,
-  type RefObject,
-} from "react";
+import { useEffect, useRef, useState } from "react";
 
 import i18n, { useT } from "../i18n";
 import { formatBytes, formatTime } from "../lib/format";
 import type { Entry } from "../lib/types";
 import { ContextMenu } from "./ContextMenu";
 import { FileIcon, FolderIcon } from "./icons";
+import { useViewportHeight } from "./useViewportHeight";
 
 /** 文件表固定行高（px），与设计 token `--zx-row-h` 保持一致。 */
 export const ROW_HEIGHT = 32;
@@ -39,37 +35,6 @@ export function computeWindow(
   const end = Math.min(itemCount, visibleRows + extraRows * 2);
 
   return { start: 0, end };
-}
-
-/** 观察滚动容器高度；虚拟化计算与渲染上限共用同一个测量值。 */
-function useViewportHeight(ref: RefObject<HTMLDivElement | null>): number {
-  const [height, setHeight] = useState(0);
-
-  useLayoutEffect(() => {
-    const element = ref.current;
-    if (element === null) {
-      return;
-    }
-
-    const update = () => {
-      setHeight(element.clientHeight);
-    };
-
-    update();
-
-    if (typeof ResizeObserver === "undefined") {
-      return;
-    }
-
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-
-    return () => {
-      observer.disconnect();
-    };
-  }, [ref]);
-
-  return height;
 }
 
 /** 取路径最后一段作为行内显示名（行只展示当前目录的直接子项）。 */
@@ -134,6 +99,11 @@ export function FileTable({
     y: number;
     entry: Entry;
   } | null>(null);
+
+  // 切换目录或打开新归档会换掉 entries 身份；旧光标位置已无意义。
+  useEffect(() => {
+    setMenu(null);
+  }, [entries]);
 
   const rowVirtualizer = useVirtualizer({
     count: entries.length,

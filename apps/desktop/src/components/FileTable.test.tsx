@@ -252,4 +252,26 @@ describe("context menu", () => {
     fireEvent.scroll(screen.getByRole("table"));
     expect(screen.queryByRole("menu")).toBeNull();
   });
+
+  it("clears the menu when the entries change", async () => {
+    mockViewportHeight();
+    const { rerender } = render(
+      <FileTable entries={MENU_ENTRIES} onExtractEntry={() => undefined} />,
+    );
+
+    fireEvent.contextMenu(await screen.findByText("alpha.txt"), {
+      clientX: 10,
+      clientY: 10,
+    });
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+
+    rerender(
+      <FileTable
+        entries={[...MENU_ENTRIES]}
+        onExtractEntry={() => undefined}
+      />,
+    );
+
+    expect(screen.queryByRole("menu")).toBeNull();
+  });
 });

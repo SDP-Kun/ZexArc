@@ -28,7 +28,7 @@ export function Breadcrumbs({
   return (
     <nav className="zx-breadcrumbs" aria-label={t("view.browser")}>
       {crumbs.map((crumb, index) => (
-        <Fragment key={crumb.path === "" ? "root" : crumb.path}>
+        <Fragment key={crumb.path === "" ? "__root__" : crumb.path}>
           {index > 0 && (
             <span className="zx-breadcrumbs__sep" aria-hidden="true">
               /

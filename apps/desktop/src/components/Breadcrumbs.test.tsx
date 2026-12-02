@@ -10,6 +10,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
 });
 
 describe("Breadcrumbs", () => {
@@ -49,5 +50,25 @@ describe("Breadcrumbs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "sample.zip" }));
     expect(onNavigate).toHaveBeenCalledWith("");
+  });
+
+  it("does not collide with a top-level directory named root", () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+
+    render(
+      <Breadcrumbs
+        archiveName="sample.zip"
+        currentDir="root"
+        onNavigate={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "root" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
+    expect(consoleError).not.toHaveBeenCalled();
   });
 });
