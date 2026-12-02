@@ -1,0 +1,115 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use zex_core::encoding::Encoding;
+use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
+use zex_formats::rar_fmt::RarReader;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/rar")
+        .join(name)
+}
+
+fn write_temp(bytes: &[u8]) -> tempfile::NamedTempFile {
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    f.write_all(bytes).unwrap();
+    f.as_file().sync_all().unwrap();
+    f
+}
+
+#[test]
+fn lists_rar_entries_with_chinese_name() {
+    let mut reader = RarReader::open(&fixture("sample.rar")).unwrap();
+    assert_eq!(reader.detected_encoding(), Encoding::Utf8);
+
+    let entries = reader.entries().unwrap();
+    // 归档里还有一个 WinRAR 写入的显式 `nested` 目录条目。
+    assert_eq!(entries.len(), 4);
+    assert_eq!(entries.iter().filter(|entry| !entry.is_dir).count(), 3);
+
+    let hello = entries
+        .iter()
+        .find(|entry| entry.path.as_str() == "hello.txt")
+        .expect("hello.txt");
+    assert_eq!(hello.size, 9);
+    assert!(!hello.is_dir);
+    assert!(!hello.encrypted);
+    assert!(hello.mtime.is_some());
+    assert_eq!(hello.mtime_kind, MtimeKind::Unix);
+
+    // RAR 头里的 `nested\b.txt`（RAR5 也可能是 `nested/b.txt`）统一归一化为 `/`。
+    let nested = entries
+        .iter()
+        .find(|entry| entry.path.as_str() == "nested/b.txt")
+        .expect("nested/b.txt");
+    assert_eq!(nested.size, 6);
+
+    let chinese = entries
+        .iter()
+        .find(|entry| entry.path.as_str() == "中文名.txt")
+        .expect("中文名.txt");
+    assert_eq!(chinese.size, 8);
+    assert_eq!(chinese.mtime_kind, MtimeKind::Unix);
+
+    let directory = entries
+        .iter()
+        .find(|entry| entry.path.as_str() == "nested")
+        .expect("nested directory");
+    assert!(directory.is_dir);
+    assert_eq!(directory.size, 0);
+}
+
+#[test]
+fn reads_rar_entry_bytes() {
+    let mut reader = RarReader::open(&fixture("sample.rar")).unwrap();
+    assert_eq!(reader.entries().unwrap().len(), 4);
+
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("hello.txt").unwrap())
+            .unwrap(),
+        b"hello rar"
+    );
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("nested/b.txt").unwrap())
+            .unwrap(),
+        b"nested"
+    );
+    // 中文文件名与内容都按原始字节往返；内容不是 UTF-8，验证读取路径不做转码。
+    assert_eq!(
+        reader
+            .read_entry_bytes(&ArcPath::parse("中文名.txt").unwrap())
+            .unwrap(),
+        b"\xD6\xD0\xCE\xC4\xC4\xDA\xC8\xDD"
+    );
+}
+
+#[test]
+fn encrypted_rar_entry_is_listed_but_read_is_unsupported() {
+    let mut reader = RarReader::open(&fixture("sample_encrypted.rar")).unwrap();
+    let entries = reader.entries().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].path.as_str(), "hello.txt");
+    assert!(entries[0].encrypted);
+
+    let error = reader
+        .read_entry_bytes(&ArcPath::parse("hello.txt").unwrap())
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.entry.as_deref(), Some("hello.txt"));
+}
+
+#[test]
+fn truncated_rar_reports_corrupt() {
+    let full = std::fs::read(fixture("sample.rar")).unwrap();
+    let cut = full.len() / 2;
+    assert!(cut > 8, "archive too small to truncate meaningfully");
+    let f = write_temp(&full[..cut]);
+
+    assert!(matches!(
+        RarReader::open(f.path()),
+        Err(error) if error.kind == ErrorKind::Corrupt
+    ));
+}

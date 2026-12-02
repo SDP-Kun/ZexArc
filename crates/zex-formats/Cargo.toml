@@ -18,6 +18,9 @@ xz = "0.4.6-rc.0"
 zstd = { version = "0.14", default-features = false, features = ["rust-backend"] }
 # 纯 Rust 的 7z 实现；关闭默认的压缩器特性，读取侧只需要解压。
 sevenz-rust = { version = "0.6.1", default-features = false }
+# UnRAR 引擎的 Rust 移植，只读；默认的 aws-lc 加密后端需要 C 工具链，
+# 改用纯 Rust 后端。密码支持属于后续 Wave，当前只读未加密条目。
+unrar-rs = { version = "0.16.10", default-features = false, features = ["crypto-rust"] }
 
 [dev-dependencies]
 tempfile.workspace = true

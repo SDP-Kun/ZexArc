@@ -4,6 +4,7 @@
 //! 原始字节（文件名编码等）到平台无关模型的转换。
 
 pub mod compressed_fmt;
+pub mod rar_fmt;
 pub mod sevenz_fmt;
 pub mod tar_fmt;
 pub mod zip_fmt;
