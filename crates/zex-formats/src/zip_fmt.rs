@@ -109,13 +109,19 @@ impl ArchiveReader for ZipReader {
             match file.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(read) => out.write_all(&buffer[..read]).map_err(io_error)?,
-                Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
-                    return Err(ArchiveError::new(ErrorKind::Corrupt, error.to_string())
-                        .with_entry(path.as_str()));
-                }
                 Err(error) => {
-                    return Err(ArchiveError::new(ErrorKind::Io, error.to_string())
-                        .with_entry(path.as_str()));
+                    // 解压器把损坏 / 截断的 deflate 流报为 InvalidInput /
+                    // UnexpectedEof，CRC 不匹配报为 InvalidData；都表示归档
+                    // 数据损坏，而不是宿主 I/O 故障。写入 `out` 的失败仍归为 Io。
+                    let kind = match error.kind() {
+                        std::io::ErrorKind::InvalidData
+                        | std::io::ErrorKind::InvalidInput
+                        | std::io::ErrorKind::UnexpectedEof => ErrorKind::Corrupt,
+                        _ => ErrorKind::Io,
+                    };
+                    return Err(
+                        ArchiveError::new(kind, error.to_string()).with_entry(path.as_str())
+                    );
                 }
             }
         }
