@@ -93,14 +93,16 @@ describe("TitleBar window controls", () => {
     });
   });
 
-  it("toggles maximize when the drag region is double-clicked", () => {
+  it("marks the whole title bar, including the brand, as a native drag region", () => {
     const { container } = render(<TitleBar archivePath={null} />);
-    const dragRegion = container.querySelector("[data-tauri-drag-region]");
+    const titlebar = container.querySelector(".zx-titlebar");
+    const brand = container.querySelector(".zx-titlebar__brand");
 
-    expect(dragRegion).not.toBeNull();
-    fireEvent.doubleClick(dragRegion as Element);
-
-    expect(windowMock.toggleMaximize).toHaveBeenCalledTimes(1);
+    expect(titlebar).toHaveAttribute("data-tauri-drag-region", "deep");
+    expect(titlebar).toContainElement(brand as HTMLElement);
+    expect(
+      container.querySelector(".zx-titlebar__drag"),
+    ).not.toHaveAttribute("data-tauri-drag-region");
   });
 
   it("starts a resize drag from each of the eight handles", () => {

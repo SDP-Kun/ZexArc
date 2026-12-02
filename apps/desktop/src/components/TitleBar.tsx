@@ -120,13 +120,9 @@ function CloseIcon() {
 /**
  * 自绘标题栏。
  *
- * 关闭时若有运行中的任务，先弹确认框；确认后取消任务再关窗。拖动由
- * `data-tauri-drag-region` 交给 Tauri，双击在这里用 `toggleMaximize()` 处理。
- *
- * 双击的处理要注意：Tauri 注入的 drag-region 脚本也会在 document 上响应
- * `mousedown` 的 `detail === 2` 并调用 `internal_toggle_maximize`。我们在
- * 第二次 mousedown 时阻止冒泡，只让下面的 `onDoubleClick` 切换一次，避免
- * 原生与 JS 各切一次互相抵消。
+ * 关闭时若有运行中的任务，先弹确认框；确认后取消任务再关窗。拖动与
+ * 双击最大化都由 Tauri 的 `data-tauri-drag-region` 原生处理；不再额外注册
+ * JS 双击，避免第一次 mousedown 已进入原生拖动循环后 dblclick 不触发。
  */
 export function TitleBar({
   archivePath,
@@ -239,6 +235,7 @@ export function TitleBar({
     <>
       <header
         className={`zx-titlebar${maximized ? " zx-titlebar--maximized" : ""}`}
+        data-tauri-drag-region="deep"
       >
         <div className="zx-titlebar__brand">
           <img
@@ -258,16 +255,7 @@ export function TitleBar({
           </span>
         </div>
 
-        <div
-          className="zx-titlebar__drag"
-          data-tauri-drag-region
-          onMouseDown={(event) => {
-            if (event.button === 0 && event.detail === 2) {
-              event.stopPropagation();
-            }
-          }}
-          onDoubleClick={toggleMaximize}
-        />
+        <div className="zx-titlebar__drag" />
 
         <div className="zx-titlebar__controls">
           <button
