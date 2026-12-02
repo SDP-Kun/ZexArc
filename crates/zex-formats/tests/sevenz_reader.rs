@@ -1,11 +1,15 @@
 use std::io::{Cursor, Write};
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use sevenz_rust2::encoder_options::AesEncoderOptions;
-use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod, NtTime, SourceReader};
+use sevenz_rust2::{
+    Archive, ArchiveEntry, ArchiveWriter, EncoderMethod, NtTime, Password, SourceReader,
+};
 use zex_core::encoding::Encoding;
+use zex_core::extract::{extract, ConflictPolicy, ExtractOptions};
 use zex_core::limits::Limits;
-use zex_core::progress::CancelToken;
+use zex_core::progress::{CancelToken, NoopProgress};
 use zex_core::{ArcPath, ArchiveReader, Entry, EntrySink, ErrorKind, MtimeKind};
 use zex_formats::sevenz_fmt::SevenZReader;
 
@@ -114,6 +118,43 @@ fn make_mixed_7z(plain: &[u8], secret: &[u8]) -> Vec<u8> {
         )
         .unwrap();
     writer.finish().unwrap().into_inner()
+}
+
+/// 生成确定性的伪随机字节，避免压缩后数据过小导致损坏位置难以定位。
+fn pseudo_random(len: usize, seed: u32) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect()
+}
+
+/// 破坏归档唯一 packed stream 约 75% 处的字节。
+///
+/// 固体块的前半部分对应首个条目、后半部分对应后续条目；损坏点落在后段，
+/// 因此只解压首条目时应成功，继续解码后续条目时必须报错。
+fn corrupt_packed_tail(bytes: &mut [u8]) {
+    let packed = {
+        let mut cursor = Cursor::new(&bytes[..]);
+        let archive = Archive::read(&mut cursor, &Password::empty()).unwrap();
+        assert_eq!(archive.pack_sizes().len(), 1, "fixture must have one block");
+        let start = 32 + archive.pack_pos() as usize; // 32 字节签名头
+        let len = archive.pack_sizes()[0] as usize;
+        start..start + len
+    };
+    let offset = packed.start + packed.len() * 3 / 4;
+    bytes[offset] ^= 0xFF;
+}
+
+fn extract_options(dest: &Path) -> ExtractOptions {
+    ExtractOptions {
+        dest: dest.to_path_buf(),
+        conflict: ConflictPolicy::Overwrite,
+        limits: Limits::default(),
+        preserve_mtime: false,
+    }
 }
 
 /// 把多个条目压进同一个固体块。
@@ -340,6 +381,171 @@ fn streams_directory_entries_with_zero_bytes() {
             ("dir/a.txt".to_string(), b"inside".to_vec()),
         ]
     );
+}
+
+#[test]
+fn selective_extract_skips_corrupt_tail() {
+    let first = pseudo_random(16 * 1024, 1);
+    let second = pseudo_random(16 * 1024, 2);
+    let mut bytes = make_solid_7z(&[("one.bin", &first), ("two.bin", &second)]);
+    corrupt_packed_tail(&mut bytes);
+    let f = write_temp(&bytes);
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    let only_first = vec![entries[0].clone()];
+    let report = extract(
+        &mut reader,
+        &only_first,
+        &extract_options(&dest),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(report.written, 1);
+    assert_eq!(std::fs::read(dest.join("one.bin")).unwrap(), first);
+
+    // 对照：完整解压必须命中损坏的尾部，证明 fixture 的损坏是真实有效的。
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    let dest_all = dir.path().join("all");
+    let error = extract(
+        &mut reader,
+        &entries,
+        &extract_options(&dest_all),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(
+        error.kind,
+        ErrorKind::Corrupt,
+        "corruption must be real: {}",
+        error.detail
+    );
+    assert!(!dest_all.exists());
+}
+
+#[test]
+fn selective_extract_skips_unwanted_corrupt_stream_before_wanted_empty() {
+    let first = pseudo_random(16 * 1024, 7);
+    let corrupt = pseudo_random(16 * 1024, 8);
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let archive_entries = vec![
+        ArchiveEntry::new_file("one.bin"),
+        ArchiveEntry::new_file("two.bin"),
+        ArchiveEntry::new_directory("empty-dir"),
+    ];
+    let readers = vec![
+        SourceReader::new(Cursor::new(first.clone())),
+        SourceReader::new(Cursor::new(corrupt)),
+        SourceReader::new(Cursor::new(Vec::<u8>::new())),
+    ];
+    writer
+        .push_archive_entries(archive_entries, readers)
+        .unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    corrupt_packed_tail(&mut bytes);
+    let f = write_temp(&bytes);
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let selected: Vec<_> = reader
+        .entries()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| matches!(entry.path.as_str(), "one.bin" | "empty-dir"))
+        .collect();
+    assert_eq!(selected.len(), 2);
+
+    // 停止点是最后一个请求的流条目（one.bin），而不是其后的目录；
+    // 因此中间未请求且损坏的 two.bin 不会被排空 / 校验。
+    let report = extract(
+        &mut reader,
+        &selected,
+        &extract_options(&dest),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(report.written, 2);
+    assert_eq!(std::fs::read(dest.join("one.bin")).unwrap(), first);
+    assert!(dest.join("empty-dir").is_dir());
+    assert!(!dest.join("two.bin").exists());
+}
+
+#[test]
+fn duplicate_paths_keep_first_and_skip_corrupt_tail() {
+    let good = pseudo_random(16 * 1024, 3);
+    let evil = pseudo_random(16 * 1024, 4);
+    let mut bytes = make_solid_7z(&[("same.txt", &good), ("same.txt", &evil)]);
+    corrupt_packed_tail(&mut bytes);
+    let f = write_temp(&bytes);
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    assert_eq!(entries.len(), 2);
+
+    let report = extract(
+        &mut reader,
+        &entries,
+        &extract_options(&dest),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+
+    assert_eq!(report.written, 1);
+    assert_eq!(std::fs::read(dest.join("same.txt")).unwrap(), good);
+}
+
+#[test]
+fn no_stream_only_selection_ignores_corrupt_block() {
+    let first = pseudo_random(16 * 1024, 5);
+    let second = pseudo_random(16 * 1024, 6);
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let archive_entries = vec![
+        ArchiveEntry::new_file("one.bin"),
+        ArchiveEntry::new_directory("empty-dir"),
+        ArchiveEntry::new_file("two.bin"),
+    ];
+    let readers = vec![
+        SourceReader::new(Cursor::new(first)),
+        SourceReader::new(Cursor::new(Vec::<u8>::new())),
+        SourceReader::new(Cursor::new(second)),
+    ];
+    writer
+        .push_archive_entries(archive_entries, readers)
+        .unwrap();
+    let mut bytes = writer.finish().unwrap().into_inner();
+    corrupt_packed_tail(&mut bytes);
+    let f = write_temp(&bytes);
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out");
+    let mut reader = SevenZReader::open(f.path()).unwrap();
+    let entries = reader.entries().unwrap();
+    let only_dir = vec![entries[1].clone()];
+    assert!(only_dir[0].is_dir);
+
+    // 目录位于固体块内部，但不需要解码块；损坏的压缩数据不应被触碰。
+    let report = extract(
+        &mut reader,
+        &only_dir,
+        &extract_options(&dest),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(report.written, 1);
+    assert!(dest.join("empty-dir").is_dir());
 }
 
 #[test]
