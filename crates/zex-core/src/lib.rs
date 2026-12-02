@@ -1,3 +1,4 @@
+pub mod detect;
 pub mod entry;
 pub mod error;
 pub mod path;
