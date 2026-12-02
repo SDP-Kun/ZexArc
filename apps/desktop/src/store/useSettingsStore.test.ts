@@ -42,11 +42,15 @@ describe("useSettingsStore", () => {
     expect(stored().openFolderAfterExtract).toBe(false);
   });
 
-  it("changes the i18n language and persists it", async () => {
+  it("changes the i18n language, document lang and persists it", async () => {
     useSettingsStore.getState().setLanguage("zh-CN");
 
     await vi.waitFor(() => expect(i18n.language).toBe("zh-CN"));
     expect(stored().language).toBe("zh-CN");
+    expect(document.documentElement.lang).toBe("zh-CN");
+
+    useSettingsStore.getState().setLanguage("en");
+    expect(document.documentElement.lang).toBe("en");
   });
 
   it("survives a storage write failure", () => {

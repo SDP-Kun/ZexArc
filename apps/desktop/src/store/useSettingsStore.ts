@@ -38,8 +38,18 @@ function persist(state: SettingsState): void {
   });
 }
 
+/** 语言也反映到文档语言，屏幕阅读器与浏览器翻译依赖它。 */
+function applyDocumentLanguage(language: LanguageSetting): void {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = language;
+  }
+}
+
+const initialSettings = readSettings();
+applyDocumentLanguage(initialSettings.language);
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
-  ...readSettings(),
+  ...initialSettings,
 
   setTheme: (theme) => {
     set({ theme });
@@ -48,6 +58,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   setLanguage: (language) => {
     set({ language });
     persist(get());
+    applyDocumentLanguage(language);
     void i18n.changeLanguage(language);
   },
   setViewMode: (defaultViewMode) => {

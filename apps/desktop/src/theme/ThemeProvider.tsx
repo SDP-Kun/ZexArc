@@ -8,6 +8,7 @@ import {
 } from "react";
 
 import { useSettingsStore } from "../store/useSettingsStore";
+import { resolveBootstrapTheme } from "./bootstrap";
 
 export type ThemeMode = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
@@ -22,18 +23,13 @@ const DARK_MODE_QUERY = "(prefers-color-scheme: dark)";
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
-function getSystemTheme(): ResolvedTheme {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
-    return "light";
-  }
-
-  return window.matchMedia(DARK_MODE_QUERY).matches ? "dark" : "light";
-}
-
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const mode = useSettingsStore((state) => state.theme);
   const setMode = useSettingsStore((state) => state.setTheme);
-  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
+  // 首屏与 index.html 的内联脚本使用同一解析顺序，避免 React 挂载前后闪色。
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(
+    resolveBootstrapTheme,
+  );
 
   // 只在 system 模式下跟随系统；切到手动模式时自动退订。
   useEffect(() => {
