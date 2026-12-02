@@ -10,3 +10,12 @@ export interface Entry {
   is_dir: boolean;
   encrypted: boolean;
 }
+
+/**
+ * Tauri 命令层返回的错误 DTO。
+ * `kind` 是 `ErrorKind` 的变体名，界面用 `errors.<kind>` 查文案。
+ */
+export interface ArchiveErrorDto {
+  kind: string;
+  entry: string | null;
+}

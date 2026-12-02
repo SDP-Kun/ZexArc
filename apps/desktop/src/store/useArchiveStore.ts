@@ -1,6 +1,6 @@
 import { create } from "zustand";
 
-import type { Entry } from "../lib/types";
+import type { ArchiveErrorDto, Entry } from "../lib/types";
 
 export type ArchiveStatus = "idle" | "loading" | "ready" | "error";
 
@@ -9,11 +9,11 @@ export interface ArchiveState {
   entries: Entry[];
   /** 归档生命周期状态；异步动作由 Task 12 接入。 */
   status: ArchiveStatus;
-  /** 最近一次失败的可读信息；无错误时为 null。 */
-  error: string | null;
+  /** 最近一次失败的错误 DTO；无错误时为 null。 */
+  error: ArchiveErrorDto | null;
   setEntries: (entries: Entry[]) => void;
   setStatus: (status: ArchiveStatus) => void;
-  setError: (error: string | null) => void;
+  setError: (error: ArchiveErrorDto | null) => void;
 }
 
 /**
