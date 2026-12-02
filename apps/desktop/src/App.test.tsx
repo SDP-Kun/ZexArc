@@ -110,6 +110,25 @@ afterEach(() => {
   }
 });
 
+describe("settings navigation", () => {
+  it("opens the settings page from the gear and returns to the archive", async () => {
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    expect(screen.getByText("sample.zip — ZexArch")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Settings" }));
+
+    expect(
+      screen.getByRole("heading", { name: "Settings" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+
+    expect(screen.getByRole("button", { name: "Open" })).toBeInTheDocument();
+    expect(screen.getByText("sample.zip — ZexArch")).toBeInTheDocument();
+  });
+});
+
 describe("open entry", () => {
   it("opens a plain file on double click without confirmation", async () => {
     render(<ThemeProvider><App /></ThemeProvider>);

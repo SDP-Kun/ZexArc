@@ -6,6 +6,7 @@ import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { SettingsView } from "./components/SettingsView";
 import { StatusBar } from "./components/StatusBar";
+import { ResizeHandles, TitleBar } from "./components/TitleBar";
 import { Toolbar } from "./components/Toolbar";
 import { useT } from "./i18n";
 import {
@@ -49,6 +50,7 @@ export default function App() {
   const openArchive = useArchiveStore((state) => state.openArchive);
   const extractTo = useArchiveStore((state) => state.extractTo);
   const extractSelected = useArchiveStore((state) => state.extractSelected);
+  const cancel = useArchiveStore((state) => state.cancel);
   const setViewMode = useArchiveStore((state) => state.setViewMode);
   const setCurrentDir = useArchiveStore((state) => state.setCurrentDir);
 
@@ -203,6 +205,11 @@ export default function App() {
 
   return (
     <div className="app-shell zx-app">
+      <TitleBar
+        archivePath={archivePath}
+        running={status === "extracting"}
+        onCancelRunning={cancel}
+      />
       {view === "settings" ? (
         <SettingsView onBack={() => setView("archive")} />
       ) : (
@@ -247,6 +254,7 @@ export default function App() {
           onCancel={() => setPendingExecutable(null)}
         />
       )}
+      <ResizeHandles />
     </div>
   );
 }

@@ -16,6 +16,9 @@
   --zx-overlay: rgb(15 23 42 / 42%);
   --zx-row-h: 32px;
   --zx-radius: 8px;
+  --zx-titlebar-h: 38px;
+  --zx-titlebar-btn-w: 46px;
+  --zx-resize-grip: 8px;
 }
 
 :root[data-theme='dark'] {
@@ -36,4 +39,7 @@
   --zx-overlay: rgb(0 0 0 / 58%);
   --zx-row-h: 32px;
   --zx-radius: 8px;
+  --zx-titlebar-h: 38px;
+  --zx-titlebar-btn-w: 46px;
+  --zx-resize-grip: 8px;
 }

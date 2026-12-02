@@ -222,7 +222,8 @@ pub async fn open_entry(
         }
     };
 
-    open_existing_file(&path)
+    let resolved = resolve_openable(&path.display().to_string())?;
+    open_existing_file(&resolved)
 }
 
 /// 解压单条到用户指定目录，返回落盘路径；打开动作由前端调用 `open_path`。
