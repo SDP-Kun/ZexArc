@@ -25,16 +25,36 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(33);
 /// 应用全局状态。
 #[derive(Default)]
 pub struct AppState {
-    /// 正在运行的解压任务的取消令牌；空闲时为 `None`。
-    pub cancel: Mutex<Option<CancelToken>>,
+    /// 正在运行的解压任务的（任务 id, 取消令牌）；空闲时为 `None`。
+    pub cancel: Mutex<Option<(u64, CancelToken)>>,
+    /// 单调递增的任务 id，用于区分先后重叠的解压调用。
+    next_task_id: AtomicU64,
 }
 
 impl AppState {
     /// 取出取消令牌槽；锁中毒时复用内部值，保证取消始终可用。
-    fn cancel_slot(&self) -> MutexGuard<'_, Option<CancelToken>> {
+    fn cancel_slot(&self) -> MutexGuard<'_, Option<(u64, CancelToken)>> {
         self.cancel
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 仅当槽中仍是 `task_id` 对应的令牌时清空它。
+    fn finish_task(&self, task_id: u64) {
+        clear_cancel_if_current(&mut self.cancel_slot(), task_id);
+    }
+}
+
+/// 仅当槽中仍是 `task_id` 对应的令牌时清空它。
+///
+/// 取消后立即重试会让旧任务与新任务短暂并存；旧任务结束时不能清掉新任务的
+/// 令牌，否则用户无法取消新任务。
+fn clear_cancel_if_current(slot: &mut Option<(u64, CancelToken)>, task_id: u64) {
+    if slot
+        .as_ref()
+        .is_some_and(|(current, _)| *current == task_id)
+    {
+        *slot = None;
     }
 }
 
@@ -116,15 +136,16 @@ pub async fn extract_archive(
     request: ExtractRequest,
 ) -> Result<ExtractReport, ArchiveErrorDto> {
     let cancel = CancelToken::new();
-    *state.cancel_slot() = Some(cancel.clone());
+    let task_id = state.next_task_id.fetch_add(1, Ordering::Relaxed);
+    *state.cancel_slot() = Some((task_id, cancel.clone()));
 
     let task = tauri::async_runtime::spawn_blocking(move || {
         run_extract(&app, Path::new(&path), &request, &cancel)
     })
     .await;
 
-    // 无论成功、失败还是取消，任务结束后都清空令牌。
-    *state.cancel_slot() = None;
+    // 无论成功、失败还是取消，任务结束后只清空属于自己的令牌。
+    state.finish_task(task_id);
 
     match task {
         Ok(result) => result.map_err(ArchiveErrorDto::from),
@@ -141,7 +162,7 @@ pub async fn extract_archive(
 /// 取消当前解压任务；没有任务时无副作用。
 #[tauri::command]
 pub fn cancel_extract(state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Some(token) = state.cancel_slot().take() {
+    if let Some((_, token)) = state.cancel_slot().take() {
         token.cancel();
     }
     Ok(())
@@ -295,6 +316,20 @@ impl ProgressSink for ProgressReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_owning_task_clears_the_cancel_token() {
+        let first = CancelToken::new();
+        let mut slot = Some((1, first.clone()));
+        clear_cancel_if_current(&mut slot, 1);
+        assert!(slot.is_none());
+
+        let second = CancelToken::new();
+        let mut slot = Some((2, second.clone()));
+        clear_cancel_if_current(&mut slot, 1);
+        assert!(!second.is_cancelled());
+        assert_eq!(slot.as_ref().map(|(id, _)| *id), Some(2));
+    }
 
     #[test]
     fn open_folder_rejects_missing_directory_with_machine_readable_error() {
