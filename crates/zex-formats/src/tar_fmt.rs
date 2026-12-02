@@ -13,6 +13,8 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
+use tar::EntryType;
+
 use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
@@ -22,12 +24,23 @@ use zex_core::{Entry, MtimeKind};
 /// 流式读取时使用的缓冲区大小。
 const READ_BUFFER: usize = 64 * 1024;
 
+/// 单个条目的数据位置元信息。
+#[derive(Debug, Clone, Copy)]
+struct EntryLocation {
+    /// 数据在归档中的起始偏移。
+    offset: u64,
+    /// 条目声明的数据长度；稀疏条目这里是填充后的逻辑大小。
+    size: u64,
+    /// 条目类型，用于判断能否走 seek 快路径。
+    entry_type: EntryType,
+}
+
 /// 基于 `tar` crate 的 TAR 读取器。
 pub struct TarReader {
     file: File,
     encoding: Encoding,
-    /// 解码后路径 →（数据偏移, 数据长度）。
-    index: HashMap<ArcPath, (u64, u64)>,
+    /// 解码后路径 → 数据位置元信息。
+    index: HashMap<ArcPath, EntryLocation>,
     /// 索引是否可用；未经 `entries()` 直接读取时按需建立。
     index_built: bool,
 }
@@ -75,19 +88,72 @@ impl TarReader {
         for entry in archive.entries_with_seek().map_err(tar_error)? {
             let entry = entry.map_err(tar_error)?;
             let decoded = decode_name(&entry.path_bytes(), encoding);
-            let is_dir = entry.header().entry_type().is_dir();
-            if is_dir && is_root_marker(&decoded) {
+            let entry_type = entry.header().entry_type();
+            if entry_type.is_dir() && is_root_marker(&decoded) {
                 continue;
             }
             if let Ok(path) = ArcPath::parse(&decoded) {
-                index
-                    .entry(path)
-                    .or_insert((entry.raw_file_position(), entry.size()));
+                index.entry(path).or_insert(EntryLocation {
+                    offset: entry.raw_file_position(),
+                    size: entry.size(),
+                    entry_type,
+                });
             }
         }
         self.index = index;
         self.index_built = true;
         Ok(())
+    }
+
+    /// 从头顺序扫描并读取条目，供 seek 快路径不安全时使用。
+    ///
+    /// 稀疏条目的 `raw_file_position()` 只指向第一段数据，`entry.size()` 却是
+    /// 填充后的逻辑大小；因此必须走 `entry.read()`，由 `tar` crate 按
+    /// `EntryIo::Pad/Data` 展开空洞。
+    fn read_entry_sequential(
+        &mut self,
+        path: &ArcPath,
+        out: &mut dyn std::io::Write,
+    ) -> Result<(), ArchiveError> {
+        let encoding = self.encoding;
+        self.rewind()?;
+        let mut archive = tar::Archive::new(&mut self.file);
+        for entry in archive.entries_with_seek().map_err(tar_error)? {
+            let mut entry = entry.map_err(tar_error)?;
+            let is_match = {
+                let decoded = decode_name(&entry.path_bytes(), encoding);
+                ArcPath::parse(&decoded).is_ok_and(|candidate| &candidate == path)
+            };
+            if !is_match {
+                continue;
+            }
+
+            // `tar` 在底层文件提前结束时只返回短读，不报错，因此额外核对
+            // 实际写出的字节数，把截断的数据归类为 Corrupt。
+            let expected = entry.size();
+            let mut written = 0u64;
+            let mut buffer = vec![0u8; READ_BUFFER];
+            loop {
+                match entry.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        out.write_all(&buffer[..read])
+                            .map_err(|error| io_error(error).with_entry(path.as_str()))?;
+                        written += read as u64;
+                    }
+                    Err(error) => return Err(tar_error(error).with_entry(path.as_str())),
+                }
+            }
+            if written != expected {
+                return Err(ArchiveError::new(
+                    ErrorKind::Corrupt,
+                    format!("entry data truncated: expected {expected} bytes, read {written}"),
+                )
+                .with_entry(path.as_str()));
+            }
+            return Ok(());
+        }
+        Err(ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str()))
     }
 }
 
@@ -105,7 +171,8 @@ impl ArchiveReader for TarReader {
             let raw = entry.path_bytes();
             let decoded = decode_name(&raw, encoding);
             let header = entry.header();
-            let is_dir = header.entry_type().is_dir();
+            let entry_type = header.entry_type();
+            let is_dir = entry_type.is_dir();
             // GNU tar 用 `./` 表示归档根目录，规范化后是空路径，并不是可解包
             // 条目。仅对目录条目忽略；非目录条目出现同样的名字仍属非法路径。
             if is_dir && is_root_marker(&decoded) {
@@ -115,9 +182,11 @@ impl ArchiveReader for TarReader {
                 ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
                     .with_entry(String::from_utf8_lossy(&raw).into_owned())
             })?;
-            index
-                .entry(path.clone())
-                .or_insert((entry.raw_file_position(), entry.size()));
+            index.entry(path.clone()).or_insert(EntryLocation {
+                offset: entry.raw_file_position(),
+                size: entry.size(),
+                entry_type,
+            });
             entries.push(Entry {
                 path,
                 size: entry.size(),
@@ -145,18 +214,24 @@ impl ArchiveReader for TarReader {
         if !self.index_built {
             self.build_index()?;
         }
-        let Some(&(offset, size)) = self.index.get(path) else {
+        let Some(&location) = self.index.get(path) else {
             return Err(
                 ArchiveError::new(ErrorKind::Corrupt, "entry not found").with_entry(path.as_str())
             );
         };
 
+        // 只有数据连续存放的普通文件才能直接 seek 读取；稀疏文件的数据区
+        // 被拆成多段，必须交给 `entry.read()` 按 Pad/Data 块展开并补零。
+        if !seekable(location.entry_type) {
+            return self.read_entry_sequential(path, out);
+        }
+
         // 直接 seek 到数据区并读满声明长度；底层文件提前结束时得到短读，
         // 同样归类为 Corrupt。
         self.file
-            .seek(SeekFrom::Start(offset))
+            .seek(SeekFrom::Start(location.offset))
             .map_err(|error| io_error(error).with_entry(path.as_str()))?;
-        let mut remaining = size;
+        let mut remaining = location.size;
         let mut written = 0u64;
         let mut buffer = vec![0u8; READ_BUFFER];
         while remaining > 0 {
@@ -173,10 +248,13 @@ impl ArchiveReader for TarReader {
             written += read as u64;
             remaining -= read as u64;
         }
-        if written != size {
+        if written != location.size {
             return Err(ArchiveError::new(
                 ErrorKind::Corrupt,
-                format!("entry data truncated: expected {size} bytes, read {written}"),
+                format!(
+                    "entry data truncated: expected {} bytes, read {written}",
+                    location.size
+                ),
             )
             .with_entry(path.as_str()));
         }
@@ -188,6 +266,14 @@ impl ArchiveReader for TarReader {
         self.read_entry(path, &mut bytes)?;
         Ok(bytes)
     }
+}
+
+/// 判断条目数据在归档中是否连续、可用 seek 快路径读取。
+///
+/// 只有普通文件满足条件。GNU sparse 的数据区由多段组成，目录、符号链接等
+/// 也没有可连续读取的文件数据，都必须回退到顺序读取。
+fn seekable(entry_type: EntryType) -> bool {
+    entry_type.is_file()
 }
 
 /// 判断解码后的路径是否只由 `.` 与分隔符组成，即归档根目录的标记。
@@ -267,6 +353,76 @@ mod tests {
         header.as_old_mut().name[..name.len()].copy_from_slice(name);
         header.set_cksum();
         builder.append(&header, data).unwrap();
+    }
+
+    /// 构造一个 GNU sparse 条目：逻辑大小 4096 字节，首尾各 512 字节有数据，
+    /// 中间 3072 字节是洞；归档里实际只存 1024 字节。
+    fn write_sparse_tar() -> tempfile::NamedTempFile {
+        let mut builder = tar::Builder::new(Vec::new());
+
+        let mut header = tar::Header::new_gnu();
+        header.set_size(1024);
+        header.set_mode(0o644);
+        header.set_entry_type(tar::EntryType::GNUSparse);
+        header.set_path("sparse.bin").unwrap();
+        {
+            let gnu = header.as_gnu_mut().unwrap();
+            gnu.set_real_size(4096);
+            gnu.sparse[0].set_offset(0);
+            gnu.sparse[0].set_length(512);
+            gnu.sparse[1].set_offset(3584);
+            gnu.sparse[1].set_length(512);
+            gnu.set_is_extended(false);
+        }
+        header.set_cksum();
+
+        let mut data = vec![b'A'; 512];
+        data.extend_from_slice(&[b'B'; 512]);
+        builder.append(&header, data.as_slice()).unwrap();
+
+        // 稀疏条目之后追加普通条目，验证索引偏移在非连续条目后仍然正确。
+        let mut tail = tar::Header::new_gnu();
+        tail.set_size(4);
+        tail.set_mode(0o644);
+        tail.set_cksum();
+        builder
+            .append_data(&mut tail, "tail.txt", &b"tail"[..])
+            .unwrap();
+
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(&builder.into_inner().unwrap()).unwrap();
+        f
+    }
+
+    #[test]
+    fn only_regular_files_use_the_seek_shortcut() {
+        assert!(seekable(tar::EntryType::Regular));
+        assert!(!seekable(tar::EntryType::GNUSparse));
+        assert!(!seekable(tar::EntryType::Directory));
+        assert!(!seekable(tar::EntryType::Symlink));
+    }
+
+    #[test]
+    fn reads_gnu_sparse_entry_with_zero_filled_holes() {
+        let f = write_sparse_tar();
+        let mut r = TarReader::open(f.path()).unwrap();
+        let entries = r.entries().unwrap();
+        assert_eq!(entries[0].path.as_str(), "sparse.bin");
+        assert_eq!(entries[0].size, 4096);
+
+        let bytes = r
+            .read_entry_bytes(&ArcPath::parse("sparse.bin").unwrap())
+            .unwrap();
+        assert_eq!(bytes.len(), 4096);
+        assert!(bytes[..512].iter().all(|&byte| byte == b'A'));
+        assert!(bytes[512..3584].iter().all(|&byte| byte == 0));
+        assert!(bytes[3584..].iter().all(|&byte| byte == b'B'));
+
+        assert_eq!(
+            r.read_entry_bytes(&ArcPath::parse("tail.txt").unwrap())
+                .unwrap(),
+            b"tail"
+        );
     }
 
     #[test]
