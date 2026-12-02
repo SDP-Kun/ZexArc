@@ -78,6 +78,22 @@ describe("ThemeProvider", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
   });
 
+  it("falls back to the system preference when storage is unavailable", () => {
+    mockSystemTheme("dark");
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new Error("storage unavailable");
+    });
+
+    render(
+      <ThemeProvider>
+        <Probe />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByRole("button")).toHaveTextContent("dark");
+    expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
   it("manual mode overrides system", () => {
     const media = mockSystemTheme("light");
 
