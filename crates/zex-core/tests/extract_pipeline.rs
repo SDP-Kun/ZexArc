@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use zex_core::extract::{extract, ConflictPolicy, ExtractOptions};
+use zex_core::limits::Limits;
 use zex_core::progress::{CancelToken, NoopProgress, ProgressSink};
 use zex_core::{ArcPath, ArchiveError, ArchiveReader, Entry, ErrorKind};
 
@@ -167,6 +168,31 @@ fn rename_creates_suffix_when_conflict() {
         std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
         "old"
     );
+}
+
+#[test]
+fn lying_declared_size_is_stopped_by_actual_byte_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    // 头部声称只有 1 KiB，实际写出 1 MiB：只有按实际字节数核对才能拦住。
+    let mut reader = FakeReader::new([("bomb.bin", vec![b'x'; 1024 * 1024])]);
+    let mut options = opts(dir.path(), ConflictPolicy::Overwrite);
+    options.limits = Limits {
+        max_total_bytes: 4096,
+        ..Limits::default()
+    };
+
+    let err = extract(
+        &mut reader,
+        &[entry("bomb.bin", 1024)],
+        &options,
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+
+    assert_eq!(err.kind, ErrorKind::LimitExceeded);
+    assert_eq!(err.entry.as_deref(), Some("bomb.bin"));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
 }
 
 #[test]

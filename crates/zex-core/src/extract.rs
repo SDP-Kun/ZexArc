@@ -180,17 +180,27 @@ fn run(
             (target.path.clone(), file)
         };
 
-        let mut writer = EntryWriter::new(file, progress, cancel);
+        // 头部声明的大小只作早期过滤；真正可信的是实际写出的字节数，因此把
+        // 本次运行的剩余预算交给写入器逐块核对。
+        let remaining = opts
+            .limits
+            .max_total_bytes
+            .saturating_sub(state.report.bytes);
+        let mut writer = EntryWriter::new(file, progress, cancel, remaining);
         let result = reader.read_entry(&entry.path, &mut writer);
-        if !writer.aborted {
+        if !writer.aborted && !writer.limit_hit {
             writer.report_pending();
         }
         let flush_result = writer.file.flush();
         let total = writer.total;
         let aborted = writer.aborted;
+        let limit_hit = writer.limit_hit;
         drop(writer);
         state.report.bytes += total;
 
+        if limit_hit {
+            return Err(limit_error(entry.path.as_str()));
+        }
         if aborted {
             return Err(cancelled_error());
         }
@@ -326,25 +336,36 @@ fn create_dir_all_tracked(dir: &Path, created: &mut Vec<PathBuf>) -> std::io::Re
     }
 }
 
-/// 流式写入口：累计进度、按块检查取消。
+/// 流式写入口：累计进度、按块检查取消与实际字节预算。
 struct EntryWriter<'a> {
     file: File,
     progress: &'a dyn ProgressSink,
     cancel: &'a CancelToken,
+    /// 本条目可写出的剩余字节数（运行级上限减去此前累计字节）。
+    remaining: u64,
     pending: u64,
     total: u64,
     aborted: bool,
+    /// 实际字节数超出预算；读取器把写入错误包装后仍以本标志为准。
+    limit_hit: bool,
 }
 
 impl<'a> EntryWriter<'a> {
-    fn new(file: File, progress: &'a dyn ProgressSink, cancel: &'a CancelToken) -> Self {
+    fn new(
+        file: File,
+        progress: &'a dyn ProgressSink,
+        cancel: &'a CancelToken,
+        remaining: u64,
+    ) -> Self {
         Self {
             file,
             progress,
             cancel,
+            remaining,
             pending: 0,
             total: 0,
             aborted: false,
+            limit_hit: false,
         }
     }
 
@@ -367,6 +388,15 @@ impl Write for EntryWriter<'_> {
             // 必须用不可重试的错误：`write_all` 会忽略 `Interrupted` 并反复
             // 调用 `write`，而取消状态不会自行恢复，会造成死循环。
             return Err(std::io::Error::other("extract cancelled"));
+        }
+        if self.limit_hit {
+            return Err(std::io::Error::other("extract limit exceeded"));
+        }
+        // 在落盘前核对预算，保证磁盘上实际写出的字节数永远不会越过上限，
+        // 而不是等写完才发现头部声明的大小不可信。
+        if self.total.saturating_add(buf.len() as u64) > self.remaining {
+            self.limit_hit = true;
+            return Err(std::io::Error::other("extract limit exceeded"));
         }
         let written = self.file.write(buf)?;
         self.total += written as u64;
@@ -433,6 +463,14 @@ fn io_error(error: std::io::Error, entry: &str) -> ArchiveError {
 
 fn cancelled_error() -> ArchiveError {
     ArchiveError::new(ErrorKind::Cancelled, "cancelled")
+}
+
+fn limit_error(entry: &str) -> ArchiveError {
+    ArchiveError::new(
+        ErrorKind::LimitExceeded,
+        "decompressed bytes exceed max_total_bytes",
+    )
+    .with_entry(entry)
 }
 
 #[cfg(all(test, windows))]
