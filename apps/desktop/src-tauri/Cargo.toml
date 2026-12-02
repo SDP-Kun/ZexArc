@@ -1,0 +1,20 @@
+[package]
+name = "zex-arch-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde.workspace = true
+serde_json.workspace = true
+zex-core.workspace = true
+zex-formats.workspace = true
+
+[dev-dependencies]
+zip.workspace = true
+tempfile.workspace = true
