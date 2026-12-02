@@ -16,8 +16,12 @@ bzip2 = "0.6"
 xz = "0.4.6-rc.0"
 # `rust-backend` 使用纯 Rust 的 libzstd-rs-sys，避免 C 构建依赖。
 zstd = { version = "0.14", default-features = false, features = ["rust-backend"] }
+# 纯 Rust 的 7z 实现；关闭默认的压缩器特性，读取侧只需要解压。
+sevenz-rust = { version = "0.6.1", default-features = false }
 
 [dev-dependencies]
 tempfile.workspace = true
 encoding_rs.workspace = true
 crc32fast.workspace = true
+# 测试夹具由同一实现的 writer 生成；`aes256` 只在测试构建中启用。
+sevenz-rust = { version = "0.6.1", features = ["compress", "aes256"] }
