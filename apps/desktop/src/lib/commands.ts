@@ -196,6 +196,15 @@ export async function openPath(path: string): Promise<void> {
   }
 }
 
+/** 用系统默认浏览器打开 https 链接。 */
+export async function openUrl(url: string): Promise<void> {
+  try {
+    await invoke("open_url", { url });
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
 /** 路径是否属于 P0 可直接打开的归档（大小写不敏感）。 */
 export function isSupportedArchivePath(path: string): boolean {
   const lower = path.toLowerCase();

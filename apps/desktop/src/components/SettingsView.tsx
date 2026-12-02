@@ -1,5 +1,6 @@
 import packageJson from "../../package.json";
 import { useT } from "../i18n";
+import { openUrl } from "../lib/commands";
 import type { ConflictSetting, LanguageSetting, ThemeSetting } from "../lib/settings";
 import type { ViewMode } from "../lib/viewMode";
 import { useSettingsStore } from "../store/useSettingsStore";
@@ -185,6 +186,14 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
                   href={PROJECT_URL}
                   target="_blank"
                   rel="noreferrer"
+                  onClick={(event) => {
+                    // WebView 默认不允许新窗口；优先交给系统浏览器，
+                    // 在普通浏览器调试时退回 window.open。
+                    event.preventDefault();
+                    void openUrl(PROJECT_URL).catch(() => {
+                      window.open(PROJECT_URL, "_blank", "noopener,noreferrer");
+                    });
+                  }}
                 >
                   {t("settings.projectLink")}
                 </a>

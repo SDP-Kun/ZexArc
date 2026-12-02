@@ -263,6 +263,29 @@ pub fn open_path(path: String) -> Result<(), ArchiveErrorDto> {
     open_existing_file(&resolved)
 }
 
+/// 用系统默认浏览器打开 https 链接；拒绝其他协议与空白字符。
+#[tauri::command]
+pub fn open_url(url: String) -> Result<(), ArchiveErrorDto> {
+    if !is_https_url(&url) {
+        return Err(ArchiveErrorDto {
+            kind: "Io".to_owned(),
+            entry: Some(url),
+        });
+    }
+
+    open_with_default_app(Path::new(&url)).map_err(|error| {
+        eprintln!("zex-arch: failed to open url {url}: {error}");
+        io_error_dto(None)
+    })
+}
+
+/// 只接受不含空白 / 控制字符的 `https://` 绝对链接。
+fn is_https_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.len() > "https://".len()
+        && !url.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
 /// 校验并返回可交给系统打开的文件路径。
 ///
 /// 与 [`open_path`] 分离，避免在测试里真的启动外部程序；相对路径与目录
@@ -775,6 +798,16 @@ mod tests {
 
         cleanup_open_dirs_older_than(root.path(), Duration::ZERO);
         assert!(!recent.exists());
+    }
+
+    #[test]
+    fn external_urls_must_be_https_without_whitespace() {
+        assert!(is_https_url("https://github.com/sutonzex/zex-arc"));
+        assert!(!is_https_url("http://example.com"));
+        assert!(!is_https_url("file:///C:/Windows/System32"));
+        assert!(!is_https_url("https://"));
+        assert!(!is_https_url("https://example.com/a b"));
+        assert!(!is_https_url("https://example.com/\nnext"));
     }
 
     #[test]

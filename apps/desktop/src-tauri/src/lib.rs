@@ -31,7 +31,8 @@ pub fn run() {
             commands::open_folder,
             commands::open_entry,
             commands::open_entry_in,
-            commands::open_path
+            commands::open_path,
+            commands::open_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
