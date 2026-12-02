@@ -41,6 +41,14 @@ export function ProgressDialog() {
   const isDone = task?.status === "done";
   const isError = task?.status === "error";
 
+  // body 被移除时不会触发 mouseleave；在关闭对话框或开始新任务时复位悬停，
+  // 避免上一次的 hover 状态让下一次成功对话框的自动关闭失效。
+  useEffect(() => {
+    if (task === null || task.status === "running") {
+      setHovered(false);
+    }
+  }, [task]);
+
   // 新的完成状态重新给满 3 秒。
   useEffect(() => {
     if (isDone) {
