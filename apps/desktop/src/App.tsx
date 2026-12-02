@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { ArchiveView } from "./components/ArchiveView";
 import { EmptyState } from "./components/EmptyState";
@@ -59,7 +59,10 @@ export default function App() {
   const [pendingExecutable, setPendingExecutable] = useState<{
     entry: Entry;
     error: ArchiveErrorDto | null;
+    busy: boolean;
   } | null>(null);
+  /** 同步守卫：状态更新前的重复点击也不能再次发命令。 */
+  const openingExecutableRef = useRef(false);
   /** 当前整页视图；设置页替换工具栏与文件区。 */
   const [view, setView] = useState<"archive" | "settings">("archive");
 
@@ -141,10 +144,18 @@ export default function App() {
 
   /** 解压到缓存临时目录并用系统默认程序打开。 */
   const runInTemp = async () => {
-    if (archivePath === null || pendingExecutable === null) {
+    if (
+      archivePath === null ||
+      pendingExecutable === null ||
+      openingExecutableRef.current
+    ) {
       return;
     }
 
+    openingExecutableRef.current = true;
+    setPendingExecutable((current) =>
+      current === null ? null : { ...current, error: null, busy: true },
+    );
     try {
       await openEntry(archivePath, pendingExecutable.entry.path);
       setPendingExecutable(null);
@@ -152,20 +163,37 @@ export default function App() {
       setPendingExecutable((current) =>
         current === null
           ? null
-          : { ...current, error: toArchiveErrorDto(openError) },
+          : {
+              ...current,
+              busy: false,
+              error: toArchiveErrorDto(openError),
+            },
       );
+    } finally {
+      openingExecutableRef.current = false;
     }
   };
 
   /** 选择目录、解压到该目录，再打开落盘文件。 */
   const runInFolder = async () => {
-    if (archivePath === null || pendingExecutable === null) {
+    if (
+      archivePath === null ||
+      pendingExecutable === null ||
+      openingExecutableRef.current
+    ) {
       return;
     }
 
+    openingExecutableRef.current = true;
+    setPendingExecutable((current) =>
+      current === null ? null : { ...current, error: null, busy: true },
+    );
     try {
       const dest = await pickDirectory(t("progress.chooseDestination"));
       if (dest === null) {
+        setPendingExecutable((current) =>
+          current === null ? null : { ...current, busy: false },
+        );
         return;
       }
       const path = await openEntryIn(
@@ -179,9 +207,22 @@ export default function App() {
       setPendingExecutable((current) =>
         current === null
           ? null
-          : { ...current, error: toArchiveErrorDto(openError) },
+          : {
+              ...current,
+              busy: false,
+              error: toArchiveErrorDto(openError),
+            },
       );
+    } finally {
+      openingExecutableRef.current = false;
     }
+  };
+
+  const cancelExecutable = () => {
+    if (openingExecutableRef.current) {
+      return;
+    }
+    setPendingExecutable(null);
   };
 
   const handleOpenEntry = (entry: Entry) => {
@@ -190,7 +231,7 @@ export default function App() {
     }
 
     if (isExecutableEntryPath(entry.path)) {
-      setPendingExecutable({ entry, error: null });
+      setPendingExecutable({ entry, error: null, busy: false });
       return;
     }
 
@@ -250,9 +291,10 @@ export default function App() {
         <OpenExecutableDialog
           entryPath={pendingExecutable.entry.path}
           error={pendingExecutable.error}
+          busy={pendingExecutable.busy}
           onRunInTemp={() => void runInTemp()}
           onRunInFolder={() => void runInFolder()}
-          onCancel={() => setPendingExecutable(null)}
+          onCancel={cancelExecutable}
         />
       )}
     </div>

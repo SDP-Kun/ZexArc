@@ -80,7 +80,8 @@
     "warning": "运行此文件可能不安全。请只打开你信任的归档内容。",
     "pathLabel": "归档内路径",
     "runInTemp": "解压到临时目录运行",
-    "runInFolder": "解压到指定目录后运行"
+    "runInFolder": "解压到指定目录后运行",
+    "working": "正在处理…"
   },
   "titlebar": {
     "minimize": "最小化",

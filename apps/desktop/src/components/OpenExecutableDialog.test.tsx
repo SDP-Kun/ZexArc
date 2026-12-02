@@ -23,7 +23,12 @@ describe("OpenExecutableDialog", () => {
       />,
     );
 
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(dialog).toHaveAttribute(
+      "aria-describedby",
+      "zx-open-executable-warning",
+    );
     expect(
       screen.getByText("tools/Windows/Installer.BAT"),
     ).toBeInTheDocument();
@@ -31,7 +36,20 @@ describe("OpenExecutableDialog", () => {
       screen.getByText(
         "Running this file may be unsafe. Only open archives you trust.",
       ),
-    ).toBeInTheDocument();
+    ).toHaveAttribute("id", "zx-open-executable-warning");
+  });
+
+  it("focuses Cancel by default instead of a run action", () => {
+    render(
+      <OpenExecutableDialog
+        entryPath="setup.exe"
+        onRunInTemp={() => undefined}
+        onRunInFolder={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
   it("offers all three choices", () => {
@@ -62,6 +80,32 @@ describe("OpenExecutableDialog", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("disables every choice and shows progress while a command is running", () => {
+    const onRunInTemp = vi.fn();
+    const onRunInFolder = vi.fn();
+    const onCancel = vi.fn();
+
+    render(
+      <OpenExecutableDialog
+        entryPath="setup.exe"
+        busy
+        onRunInTemp={onRunInTemp}
+        onRunInFolder={onRunInFolder}
+        onCancel={onCancel}
+      />,
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent("Working…");
+    for (const button of screen.getAllByRole("button")) {
+      expect(button).toBeDisabled();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(onRunInTemp).not.toHaveBeenCalled();
+    expect(onRunInFolder).not.toHaveBeenCalled();
   });
 
   it("shows a localised error without closing the dialog", () => {

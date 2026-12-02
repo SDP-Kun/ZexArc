@@ -910,6 +910,12 @@
   line-height: 1.5;
 }
 
+.zx-dialog__status {
+  margin: 12px 0 0;
+  color: var(--zx-text-2);
+  font-size: 12.5px;
+}
+
 .zx-dialog__actions--stacked {
   flex-wrap: wrap;
   justify-content: flex-start;

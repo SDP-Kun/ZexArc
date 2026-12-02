@@ -6,6 +6,8 @@ interface OpenExecutableDialogProps {
   entryPath: string;
   /** 上一次尝试失败的错误；`null` 表示没有错误。 */
   error?: ArchiveErrorDto | null;
+  /** 解压 / 打开命令是否在途；期间三个选项都不可再次触发。 */
+  busy?: boolean;
   onRunInTemp: () => void;
   onRunInFolder: () => void;
   onCancel: () => void;
@@ -20,6 +22,7 @@ interface OpenExecutableDialogProps {
 export function OpenExecutableDialog({
   entryPath,
   error = null,
+  busy = false,
   onRunInTemp,
   onRunInFolder,
   onCancel,
@@ -33,6 +36,8 @@ export function OpenExecutableDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="zx-open-executable-title"
+        aria-describedby="zx-open-executable-warning"
+        aria-busy={busy}
       >
         <header className="zx-dialog__header">
           <h2 className="zx-dialog__title" id="zx-open-executable-title">
@@ -45,7 +50,9 @@ export function OpenExecutableDialog({
           {entryPath}
         </p>
 
-        <p className="zx-dialog__warning">{t("openFile.warning")}</p>
+        <p className="zx-dialog__warning" id="zx-open-executable-warning">
+          {t("openFile.warning")}
+        </p>
 
         {error !== null && (
           <p className="zx-dialog__error" role="alert">
@@ -53,18 +60,36 @@ export function OpenExecutableDialog({
           </p>
         )}
 
+        {busy && (
+          <p className="zx-dialog__status" role="status">
+            {t("openFile.working")}
+          </p>
+        )}
+
         <footer className="zx-dialog__actions zx-dialog__actions--stacked">
           <button
             type="button"
             className="zx-button zx-button--primary"
+            disabled={busy}
             onClick={onRunInTemp}
           >
             {t("openFile.runInTemp")}
           </button>
-          <button type="button" className="zx-button" onClick={onRunInFolder}>
+          <button
+            type="button"
+            className="zx-button"
+            disabled={busy}
+            onClick={onRunInFolder}
+          >
             {t("openFile.runInFolder")}
           </button>
-          <button type="button" className="zx-button" onClick={onCancel}>
+          <button
+            type="button"
+            className="zx-button"
+            disabled={busy}
+            autoFocus
+            onClick={onCancel}
+          >
             {t("common.cancel")}
           </button>
         </footer>

@@ -181,6 +181,59 @@ describe("open entry", () => {
     });
   });
 
+  it("ignores repeat submissions while the command is in flight", async () => {
+    let resolveOpen: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      resolveOpen = resolve;
+    });
+    mocks.openEntry.mockReturnValueOnce(pending);
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    const runButton = screen.getByRole("button", {
+      name: "Extract to a temporary folder and run",
+    });
+
+    fireEvent.click(runButton);
+    fireEvent.click(runButton);
+
+    expect(mocks.openEntry).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+
+    resolveOpen();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
+  it("cannot cancel a command that has already been sent", async () => {
+    let resolveOpen: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      resolveOpen = resolve;
+    });
+    mocks.openEntry.mockReturnValueOnce(pending);
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Extract to a temporary folder and run",
+      }),
+    );
+
+    const cancel = await screen.findByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(cancel).toBeDisabled());
+    fireEvent.click(cancel);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(mocks.openEntry).toHaveBeenCalledTimes(1);
+
+    resolveOpen();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+  });
+
   it("extracts to the chosen folder, then opens the extracted path", async () => {
     render(<ThemeProvider><App /></ThemeProvider>);
 

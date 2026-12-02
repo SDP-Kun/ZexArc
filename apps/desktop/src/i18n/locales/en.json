@@ -80,7 +80,8 @@
     "warning": "Running this file may be unsafe. Only open archives you trust.",
     "pathLabel": "Archive entry",
     "runInTemp": "Extract to a temporary folder and run",
-    "runInFolder": "Extract to a folder and run"
+    "runInFolder": "Extract to a folder and run",
+    "working": "Working…"
   },
   "titlebar": {
     "minimize": "Minimize",
