@@ -10,6 +10,8 @@ use std::fmt;
 pub enum ErrorKind {
     /// 密码错误。
     WrongPassword,
+    /// 条目或归档头已加密，需要密码才能继续。
+    PasswordRequired,
     /// 数据损坏或校验失败。
     Corrupt,
     /// 格式或特性不受支持。

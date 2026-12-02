@@ -24,6 +24,12 @@ use zex_core::{Entry, MtimeKind};
 const READ_BUFFER: usize = 64 * 1024;
 /// 探测内层 TAR 时读取的解压后字节数。
 const SNIFF_LEN: usize = 512;
+/// xz 解码器的字典 / 内存上限（256 MiB）。
+///
+/// liblzma 的多流解码器默认使用 `u64::MAX`；恶意 `.xz` 可以在块头声明
+/// 4 GiB 字典，让解码器在打开时申请巨量内存。这里按格式规范允许的
+/// `LZMA_CONCATENATED` 多流语义保留级联支持，只收紧内存上限。
+const XZ_MEMORY_LIMIT: u64 = 256 * 1024 * 1024;
 /// TAR 的 `ustar` 签名在 512 字节头部中的偏移。
 const TAR_MAGIC_OFFSET: usize = 257;
 const TAR_MAGIC: &[u8] = b"ustar";
@@ -59,7 +65,19 @@ impl Codec {
             // 多成员解码器与常见 gzip / bzip2 工具产出的级联流兼容。
             Self::Gzip => Box::new(flate2::read::MultiGzDecoder::new(file)),
             Self::Bzip2 => Box::new(bzip2::read::MultiBzDecoder::new(file)),
-            Self::Xz => Box::new(xz2::read::XzDecoder::new_multi_decoder(file)),
+            Self::Xz => {
+                let stream = xz2::stream::Stream::new_stream_decoder(
+                    XZ_MEMORY_LIMIT,
+                    xz2::stream::CONCATENATED,
+                )
+                .map_err(|error| {
+                    ArchiveError::new(ErrorKind::Corrupt, format!("xz decoder init: {error}"))
+                })?;
+                Box::new(xz2::bufread::XzDecoder::new_stream(
+                    std::io::BufReader::new(file),
+                    stream,
+                ))
+            }
             Self::Zstd => Box::new(zstd::stream::read::Decoder::new(file).map_err(decoder_error)?),
         })
     }
@@ -96,7 +114,7 @@ impl CompressedReader {
     /// 单文件模式不读取完整解压数据，因此限额只作用于 TAR 链的列表扫描。
     /// 扫描读取的解压字节数或条目数超出 `limits` 时立即返回
     /// [`ErrorKind::LimitExceeded`]。
-    pub(crate) fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
+    pub fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
         let mut head = Vec::with_capacity(SNIFF_LEN);
         File::open(path)
             .map_err(io_error)?
@@ -442,8 +460,15 @@ fn io_error(error: std::io::Error) -> ArchiveError {
 
 /// 解压阶段的错误：解码器用 `InvalidInput` / `InvalidData` / `UnexpectedEof`
 /// 或 `Other` 报告损坏、截断或非法数据，统一归为 [`ErrorKind::Corrupt`]；
-/// 真正的宿主 I/O 故障保留为 [`ErrorKind::Io`]。
+/// xz 的 `LZMA_MEMLIMIT_ERROR` 归为 [`ErrorKind::LimitExceeded`]；真正的宿主
+/// I/O 故障保留为 [`ErrorKind::Io`]。
 fn decoder_error(error: std::io::Error) -> ArchiveError {
+    if is_xz_mem_limit(&error) {
+        return ArchiveError::new(
+            ErrorKind::LimitExceeded,
+            "xz dictionary exceeds the memory limit",
+        );
+    }
     match error.kind() {
         io::ErrorKind::InvalidData
         | io::ErrorKind::InvalidInput
@@ -451,6 +476,17 @@ fn decoder_error(error: std::io::Error) -> ArchiveError {
         | io::ErrorKind::Other => ArchiveError::new(ErrorKind::Corrupt, error.to_string()),
         _ => io_error(error),
     }
+}
+
+/// 判断错误是否来自 liblzma 的内存上限。
+///
+/// `xz2` 把 [`xz2::stream::Error`] 包进 [`io::Error`] 作为 source；直接
+/// downcast 比匹配错误文案可靠。
+fn is_xz_mem_limit(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<xz2::stream::Error>())
+        == Some(&xz2::stream::Error::MemLimit)
 }
 
 /// TAR 解析错误：头部校验失败、非法时间戳、截断与底层解压错误都归为
@@ -487,6 +523,42 @@ mod tests {
             builder.append_data(&mut header, name, data).unwrap();
         }
         builder.into_inner().unwrap()
+    }
+
+    /// 构造一个块头声明指定 LZMA2 字典属性的最小 xz 流。
+    ///
+    /// 属性 0x28 表示 4 GiB 字典，远超 [`XZ_MEMORY_LIMIT`]；liblzma 在构建
+    /// LZMA2 解码器时就应返回 `LZMA_MEMLIMIT_ERROR`，不需要有效的压缩数据。
+    fn xz_with_dict_property(property: u8) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"\xFD7zXZ\0");
+        let flags = [0u8, 0u8];
+        bytes.extend_from_slice(&flags);
+        bytes.extend_from_slice(&crc32fast::hash(&flags).to_le_bytes());
+
+        // 大小字节 2 表示块头共 12 字节：(12 / 4) - 1 = 2；随后是 1 个 filter、
+        // 不记录压缩 / 解压大小、LZMA2、1 字节字典属性。
+        let mut header = vec![2, 0, 0x21, 1, property];
+        header.extend_from_slice(&[0, 0, 0]); // 填充到 CRC 之前共 8 字节
+        assert_eq!(header.len(), 8);
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(&crc32fast::hash(&header).to_le_bytes());
+        bytes.push(0); // LZMA2 结束标记
+        bytes
+    }
+
+    #[test]
+    fn xz_dictionary_beyond_memory_limit_reports_limit_exceeded() {
+        let (_dir, path) = write_temp(&xz_with_dict_property(0x28), "bomb.xz");
+        match CompressedReader::open(&path) {
+            Ok(_) => panic!("xz dictionary over the memory limit must be rejected"),
+            Err(error) => assert_eq!(
+                error.kind,
+                ErrorKind::LimitExceeded,
+                "unexpected error: {}",
+                error.detail
+            ),
+        }
     }
 
     #[test]

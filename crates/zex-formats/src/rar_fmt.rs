@@ -29,6 +29,7 @@ use unrar_rs::{MemberInfo, RarArchive, RarError};
 
 use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
 use zex_core::{Entry, MtimeKind};
@@ -69,13 +70,42 @@ impl RarReader {
     /// 打开时完成文件头解析，因此 [`Self::detected_encoding`] 在任何
     /// `entries` 调用之前即可使用。解析 / 截断 / 校验错误归为
     /// [`ErrorKind::Corrupt`]，文件系统 I/O 错误归为 [`ErrorKind::Io`]，
-    /// 加密头等当前不支持的特性归为 [`ErrorKind::Unsupported`]。
+    /// 需要密码的归档归为 [`ErrorKind::PasswordRequired`]，超出资源限额归为
+    /// [`ErrorKind::LimitExceeded`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+        Self::open_with_limits(path, &Limits::default())
+    }
+
+    /// 打开一个 RAR 文件，并在收集成员时应用资源限额。
+    ///
+    /// 归档声明超过 `limits.max_entries` 个成员时，在构建完整成员表与做编码
+    /// 探测之前返回 [`ErrorKind::LimitExceeded`]。
+    pub fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
         let file = File::open(path).map_err(io_error)?;
         let archive = RarArchive::open(file).map_err(rar_error)?;
 
+        if archive.len() > limits.max_entries {
+            return Err(limit_error(
+                archive.len(),
+                limits.max_entries,
+                "RAR members",
+            ));
+        }
+
         // 先收集全部成员，才能对整个归档做一次编码探测；之后逐条解码名称。
-        let members: Vec<MemberInfo> = archive.entries().collect();
+        // 引擎已解析头部并持有成员表；这里仍按上限截断收集，避免为异常归档
+        // 额外复制一份不受限的元数据。
+        let mut members = Vec::with_capacity(archive.len());
+        for member in archive.entries() {
+            if members.len() >= limits.max_entries {
+                return Err(limit_error(
+                    members.len() + 1,
+                    limits.max_entries,
+                    "RAR members",
+                ));
+            }
+            members.push(member);
+        }
         let encoding = detect_encoding(&members);
         let mut files = Vec::with_capacity(members.len());
         let mut index = HashMap::with_capacity(members.len());
@@ -147,10 +177,12 @@ impl ArchiveReader for RarReader {
         };
         let raw = &self.files[position];
         if raw.encrypted {
-            // 密码支持属于后续 Wave；这里必须在读取前拒绝，避免向引擎
-            // 发起没有密码的解密尝试。
-            return Err(ArchiveError::new(ErrorKind::Unsupported, "encrypted entry")
-                .with_entry(path.as_str()));
+            // 内容加密的归档可以列出条目；这里必须在读取前拒绝，避免向引擎
+            // 发起没有密码的解密尝试。密码支持属于后续 Wave。
+            return Err(
+                ArchiveError::new(ErrorKind::PasswordRequired, "encrypted entry")
+                    .with_entry(path.as_str()),
+            );
         }
         if raw.is_dir {
             // 目录没有内容流，读取结果就是零字节。
@@ -252,10 +284,19 @@ fn io_error(error: std::io::Error) -> ArchiveError {
     ArchiveError::new(ErrorKind::Io, error.to_string())
 }
 
+/// 条目数超过限额。
+fn limit_error(actual: usize, max: usize, unit: &str) -> ArchiveError {
+    ArchiveError::new(
+        ErrorKind::LimitExceeded,
+        format!("{unit}: {actual} > {max}"),
+    )
+}
+
 /// UnRAR 引擎错误的统一映射。
 ///
 /// 读取阶段的错误已经按结构体类别区分；CRC / 头部 / 截断代表归档损坏，
-/// 加密与尚未实现的压缩 / 加密特性归为不支持，资源上限归为超限。
+/// 需要密码的归档 / 成员归为 [`ErrorKind::PasswordRequired`]，尚未实现的
+/// 压缩 / 加密特性归为不支持，资源上限归为超限。
 fn rar_error(error: RarError) -> ArchiveError {
     let kind = match &error {
         RarError::Io(error) => match error.kind() {
@@ -264,9 +305,10 @@ fn rar_error(error: RarError) -> ArchiveError {
             _ => ErrorKind::Io,
         },
         RarError::Internal { .. } => ErrorKind::Io,
+        RarError::EncryptedArchive | RarError::EncryptedMember { .. } => {
+            ErrorKind::PasswordRequired
+        }
         RarError::UnsupportedFormat { .. }
-        | RarError::EncryptedArchive
-        | RarError::EncryptedMember { .. }
         | RarError::UnsupportedCompression { .. }
         | RarError::UnsupportedEncryption { .. }
         | RarError::UnsupportedEncryptionKdf { .. }

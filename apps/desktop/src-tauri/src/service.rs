@@ -11,6 +11,7 @@ use std::path::Path;
 use zex_core::detect::{detect, Format};
 use zex_core::encoding::Encoding;
 use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
 use zex_core::Entry;
@@ -134,15 +135,19 @@ pub fn list(path: &Path) -> Result<ArchiveListing, ArchiveError> {
 /// 按魔数打开归档；魔数无法识别时退回扩展名。
 fn open_archive(path: &Path) -> Result<OpenedArchive, ArchiveError> {
     let format = detect_format(path)?;
+    // 打开 / 列表阶段统一使用默认限额；命令层尚未暴露自定义 Limits。
+    let limits = Limits::default();
     match format {
         Format::Zip => ZipReader::open(path).map(OpenedArchive::Zip),
         Format::Tar => TarReader::open(path).map(OpenedArchive::Tar),
-        Format::Gzip => open_compressed(path, "gzip"),
-        Format::Bzip2 => open_compressed(path, "bzip2"),
-        Format::Xz => open_compressed(path, "xz"),
-        Format::Zstd => open_compressed(path, "zstd"),
-        Format::SevenZ => SevenZReader::open(path).map(OpenedArchive::SevenZ),
-        Format::Rar4 | Format::Rar5 => RarReader::open(path).map(OpenedArchive::Rar),
+        Format::Gzip => open_compressed(path, "gzip", &limits),
+        Format::Bzip2 => open_compressed(path, "bzip2", &limits),
+        Format::Xz => open_compressed(path, "xz", &limits),
+        Format::Zstd => open_compressed(path, "zstd", &limits),
+        Format::SevenZ => SevenZReader::open_with_limits(path, &limits).map(OpenedArchive::SevenZ),
+        Format::Rar4 | Format::Rar5 => {
+            RarReader::open_with_limits(path, &limits).map(OpenedArchive::Rar)
+        }
         // ISO / CAB / LZH 仍属规划中的格式；`Format` 目前只有 ISO 变体，
         // 其余未识别格式在 `detect_format` 阶段已按扩展名拒绝。
         Format::Iso => Err(ArchiveError::new(
@@ -153,8 +158,13 @@ fn open_archive(path: &Path) -> Result<OpenedArchive, ArchiveError> {
 }
 
 /// 打开压缩容器，并保留外层算法的稳定格式标识。
-fn open_compressed(path: &Path, format: &'static str) -> Result<OpenedArchive, ArchiveError> {
-    CompressedReader::open(path).map(|reader| OpenedArchive::Compressed(reader, format))
+fn open_compressed(
+    path: &Path,
+    format: &'static str,
+    limits: &Limits,
+) -> Result<OpenedArchive, ArchiveError> {
+    CompressedReader::open_with_limits(path, limits)
+        .map(|reader| OpenedArchive::Compressed(reader, format))
 }
 
 /// 探测归档格式：优先魔数，其次 `.zip` / `.tar` 扩展名。

@@ -469,7 +469,9 @@ fn run_extract(
 ) -> Result<ExtractReport, ArchiveError> {
     let listing = service::list(path)?;
     let entries = filter_entries(listing.entries, request.entries.as_deref())?;
-    let total = entries.iter().map(|entry| entry.size).sum::<u64>();
+    let total = entries
+        .iter()
+        .fold(0u64, |total, entry| total.saturating_add(entry.size));
     let progress = ProgressReporter::new(app.clone(), total);
     progress.emit(true);
 

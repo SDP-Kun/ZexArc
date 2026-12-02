@@ -21,12 +21,18 @@ use sevenz_rust2::{
 
 use zex_core::encoding::{guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
 use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
 const READ_BUFFER: usize = 64 * 1024;
+/// 归档头与块解码字典 / 模型的内存上限（256 MiB）。
+///
+/// 7z 头部允许声明任意大的字典；不设上限时恶意归档可以让解码器申请数 GiB
+/// 内存。上限按解码器实例计算，不是进程总内存。
+const MAX_DECODER_MEMORY_KB: usize = 256 * 1024;
 /// 7z 起始头的固定长度：签名 6 + 版本 2 + 起始头 CRC 4 + 偏移 8 + 大小 8 + CRC 4。
 const START_HEADER_SIZE: usize = 32;
 /// 允许的最大 next-header 大小；防止损坏头部让依赖分配超大缓冲区。
@@ -77,10 +83,25 @@ impl SevenZReader {
     /// 打开时完成文件头解析与文件名编码探测，因此
     /// [`Self::detected_encoding`] 在任何 `entries` 调用之前即可使用。解析 /
     /// 截断错误归为 [`ErrorKind::Corrupt`]，文件系统 I/O 错误归为
-    /// [`ErrorKind::Io`]，加密头等当前不支持的特性归为
-    /// [`ErrorKind::Unsupported`]。
+    /// [`ErrorKind::Io`]，需要密码的归档归为 [`ErrorKind::PasswordRequired`]，
+    /// 超出资源限额归为 [`ErrorKind::LimitExceeded`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+        Self::open_with_limits(path, &Limits::default())
+    }
+
+    /// 打开一个 7z 文件，并在收集条目时应用资源限额。
+    ///
+    /// 归档头声明超过 `limits.max_entries` 个条目时在构建自有条目表之前立即
+    /// 返回 [`ErrorKind::LimitExceeded`]；头部与解码字典本身另有固定的内存
+    /// 上限（见 [`MAX_DECODER_MEMORY_KB`]）。
+    pub fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
         let (_source, metadata) = open_archive(path)?;
+        if metadata.files.len() > limits.max_entries {
+            return Err(ArchiveError::new(
+                ErrorKind::LimitExceeded,
+                format!("entries: {} > {}", metadata.files.len(), limits.max_entries),
+            ));
+        }
 
         // 每个块包含多少个有内容流的条目（即 substream 数）。只有恰好一个
         // substream 时，库记录的 packed size 才是条目级压缩大小。
@@ -171,9 +192,11 @@ impl ArchiveReader for SevenZReader {
         };
         let raw = &self.files[position];
         if raw.encrypted {
-            // 密码支持属于后续 Wave；当前只要求列表能标记加密条目。
-            return Err(ArchiveError::new(ErrorKind::Unsupported, "encrypted entry")
-                .with_entry(path.as_str()));
+            // 内容加密的归档可以列出条目；密码支持属于后续 Wave。
+            return Err(
+                ArchiveError::new(ErrorKind::PasswordRequired, "encrypted entry")
+                    .with_entry(path.as_str()),
+            );
         }
         if !raw.has_stream {
             // 目录与空文件都没有内容流，读取结果就是零字节。
@@ -191,22 +214,17 @@ impl ArchiveReader for SevenZReader {
 
         // TOCTOU 防护：文件可能在 open 与本次读取之间被替换成块数更少的另一个
         // 合法 7z。缓存的块下标不能直接交给依赖索引，否则会越界 panic。
-        let block_valid = block_index < archive.blocks.len()
-            && archive
-                .stream_map
-                .block_first_file_index
-                .get(block_index)
-                .is_some_and(|&first_file| first_file < archive.files.len());
-        if !block_valid {
-            return Err(ArchiveError::new(
-                ErrorKind::Corrupt,
-                "archive changed since it was opened",
-            )
-            .with_entry(path.as_str()));
-        }
+        validate_block(&archive, block_index).map_err(|error| error.with_entry(path.as_str()))?;
 
         let password = Password::empty();
-        let decoder = BlockDecoder::new(1, block_index, &archive, &password, &mut source);
+        let decoder = BlockDecoder::new_with_memory_limit(
+            1,
+            MAX_DECODER_MEMORY_KB,
+            block_index,
+            &archive,
+            &password,
+            &mut source,
+        );
 
         let mut matched = false;
         let mut expected = 0u64;
@@ -265,11 +283,69 @@ impl ArchiveReader for SevenZReader {
 }
 
 /// 打开归档：先做头部边界预校验，再交给依赖解析元数据。
+///
+/// 头部解析和后续块解码都限制单个字典 / 模型最多申请
+/// [`MAX_DECODER_MEMORY_KB`]，避免恶意头部声明触发数 GiB 分配。
 fn open_archive(path: &Path) -> Result<(File, Archive), ArchiveError> {
     let mut source = File::open(path).map_err(io_error)?;
     validate_start_header(&mut source)?;
-    let archive = Archive::read(&mut source, &Password::empty()).map_err(open_error)?;
+    let archive =
+        Archive::read_with_memory_limit(&mut source, &Password::empty(), MAX_DECODER_MEMORY_KB)
+            .map_err(open_error)?;
     Ok((source, archive))
+}
+
+/// 校验缓存的块下标仍能安全交给依赖解码。
+///
+/// 除了块下标本身，还核对块的文件跨度与 packed stream 下标；这些量都来自
+/// 重新解析的头部，文件被替换后可能与缓存不一致。`sevenz-rust2` 0.27 把
+/// `num_unpack_sub_streams` 设为私有，这里用公开的文件 → 块映射还原同一
+/// 约束：块必须至少有一个带内容流的条目，且 `first_file + substreams` 不能
+/// 越过文件表。
+fn validate_block(archive: &Archive, block_index: usize) -> Result<(), ArchiveError> {
+    let changed = || ArchiveError::new(ErrorKind::Corrupt, "archive changed since it was opened");
+    if block_index >= archive.blocks.len() {
+        return Err(changed());
+    }
+    let Some(&first_file) = archive.stream_map.block_first_file_index.get(block_index) else {
+        return Err(changed());
+    };
+    if first_file >= archive.files.len() {
+        return Err(changed());
+    }
+
+    let mut substreams = 0usize;
+    for (position, mapped) in archive.stream_map.file_block_index.iter().enumerate() {
+        if *mapped == Some(block_index)
+            && archive
+                .files
+                .get(position)
+                .is_some_and(ArchiveEntry::has_stream)
+        {
+            substreams += 1;
+        }
+    }
+    if substreams == 0 {
+        return Err(changed());
+    }
+    if first_file
+        .checked_add(substreams)
+        .is_none_or(|end| end > archive.files.len())
+    {
+        return Err(changed());
+    }
+
+    let Some(&first_pack) = archive
+        .stream_map
+        .block_first_pack_stream_index()
+        .get(block_index)
+    else {
+        return Err(changed());
+    };
+    if first_pack >= archive.pack_sizes().len() {
+        return Err(changed());
+    }
+    Ok(())
 }
 
 /// 预校验 32 字节起始头，避免损坏的 `next_header_size` 让依赖分配超大缓冲区。
@@ -388,7 +464,8 @@ fn io_error(error: std::io::Error) -> ArchiveError {
 ///
 /// 文件打不开是 [`ErrorKind::Io`]；头部截断（`UnexpectedEof`）与 CRC / 结构
 /// 校验失败是 [`ErrorKind::Corrupt`]；需要密码或使用尚未支持特性的归档是
-/// [`ErrorKind::Unsupported`]；超出内存限制是 [`ErrorKind::LimitExceeded`]。
+/// [`ErrorKind::PasswordRequired`] / [`ErrorKind::Unsupported`]；超出内存或
+/// 条目限制是 [`ErrorKind::LimitExceeded`]。
 fn open_error(error: SevenZError) -> ArchiveError {
     let detail = error.to_string();
     match &error {
@@ -397,10 +474,15 @@ fn open_error(error: SevenZError) -> ArchiveError {
         SevenZError::UnsupportedVersion { .. }
         | SevenZError::ExternalUnsupported
         | SevenZError::UnsupportedCompressionMethod(_)
-        | SevenZError::PasswordRequired
-        | SevenZError::MaybeBadPassword(_)
         | SevenZError::Unsupported(_) => ArchiveError::new(ErrorKind::Unsupported, detail),
-        SevenZError::MaxMemLimited { .. } => ArchiveError::new(ErrorKind::LimitExceeded, detail),
+        SevenZError::PasswordRequired | SevenZError::MaybeBadPassword(_) => {
+            ArchiveError::new(ErrorKind::PasswordRequired, detail)
+        }
+        SevenZError::MaxMemLimited { .. }
+        | SevenZError::EntryLimitExceeded { .. }
+        | SevenZError::TotalSizeLimitExceeded { .. } => {
+            ArchiveError::new(ErrorKind::LimitExceeded, detail)
+        }
         _ => ArchiveError::new(ErrorKind::Corrupt, detail),
     }
 }
@@ -410,11 +492,17 @@ fn read_error(error: SevenZError) -> ArchiveError {
     let detail = error.to_string();
     match &error {
         SevenZError::Io(io, _) => read_io_error(io),
-        SevenZError::UnsupportedCompressionMethod(_)
-        | SevenZError::PasswordRequired
-        | SevenZError::MaybeBadPassword(_)
-        | SevenZError::Unsupported(_) => ArchiveError::new(ErrorKind::Unsupported, detail),
-        SevenZError::MaxMemLimited { .. } => ArchiveError::new(ErrorKind::LimitExceeded, detail),
+        SevenZError::UnsupportedCompressionMethod(_) | SevenZError::Unsupported(_) => {
+            ArchiveError::new(ErrorKind::Unsupported, detail)
+        }
+        SevenZError::PasswordRequired | SevenZError::MaybeBadPassword(_) => {
+            ArchiveError::new(ErrorKind::PasswordRequired, detail)
+        }
+        SevenZError::MaxMemLimited { .. }
+        | SevenZError::EntryLimitExceeded { .. }
+        | SevenZError::TotalSizeLimitExceeded { .. } => {
+            ArchiveError::new(ErrorKind::LimitExceeded, detail)
+        }
         _ => ArchiveError::new(ErrorKind::Corrupt, detail),
     }
 }
@@ -442,5 +530,57 @@ fn read_io_error(error: &std::io::Error) -> ArchiveError {
             ArchiveError::new(ErrorKind::Corrupt, error.to_string())
         }
         _ => ArchiveError::new(ErrorKind::Io, error.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 块的文件跨度越过文件表时拒绝，避免把不一致的缓存下标交给解码器。
+    #[test]
+    fn validate_block_rejects_span_past_file_table() {
+        let mut archive = Archive::default();
+        archive.blocks.push(Default::default());
+        archive.files = vec![
+            ArchiveEntry::new_file("first.txt"),
+            ArchiveEntry::new_file("second.txt"),
+        ];
+        archive.stream_map.block_first_file_index = vec![1];
+        archive.stream_map.file_block_index = vec![Some(0), Some(0)];
+
+        let error = validate_block(&archive, 0).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Corrupt);
+        assert!(error.detail.contains("changed since it was opened"));
+    }
+
+    /// 块没有任何带内容流的条目时拒绝。
+    #[test]
+    fn validate_block_rejects_empty_substreams() {
+        let mut archive = Archive::default();
+        archive.blocks.push(Default::default());
+        archive.files = vec![ArchiveEntry::new_directory("dir")];
+        archive.stream_map.block_first_file_index = vec![0];
+        archive.stream_map.file_block_index = vec![Some(0)];
+
+        assert_eq!(
+            validate_block(&archive, 0).unwrap_err().kind,
+            ErrorKind::Corrupt
+        );
+    }
+
+    /// 块声明的 packed stream 下标越界时拒绝。
+    #[test]
+    fn validate_block_rejects_missing_pack_stream() {
+        let mut archive = Archive::default();
+        archive.blocks.push(Default::default());
+        archive.files = vec![ArchiveEntry::new_file("only.txt")];
+        archive.stream_map.block_first_file_index = vec![0];
+        archive.stream_map.file_block_index = vec![Some(0)];
+
+        assert_eq!(
+            validate_block(&archive, 0).unwrap_err().kind,
+            ErrorKind::Corrupt
+        );
     }
 }

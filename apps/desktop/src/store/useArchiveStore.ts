@@ -53,7 +53,7 @@ export interface ArchiveState {
   error: ArchiveErrorDto | null;
   /** 当前归档路径；未打开时为 null。 */
   archivePath: string | null;
-  /** 归档格式：`"zip"` 或 `"tar"`。 */
+  /** 归档格式：`"zip"`、`"tar"`、`"7z"`、`"rar"` 或压缩容器标识。 */
   format: string | null;
   /** 最近一次进度事件；空闲时为 null。 */
   progress: ArchiveProgress | null;

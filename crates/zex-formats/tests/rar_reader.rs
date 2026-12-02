@@ -2,6 +2,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use zex_core::encoding::Encoding;
+use zex_core::limits::Limits;
 use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
 use zex_formats::rar_fmt::RarReader;
 
@@ -119,7 +120,7 @@ fn reading_directory_entry_returns_zero_bytes() {
 }
 
 #[test]
-fn encrypted_rar_entry_is_listed_but_read_is_unsupported() {
+fn encrypted_rar_entry_is_listed_but_read_requires_password() {
     let mut reader = RarReader::open(&fixture("sample_encrypted.rar")).unwrap();
     let entries = reader.entries().unwrap();
     assert_eq!(entries.len(), 1);
@@ -129,8 +130,20 @@ fn encrypted_rar_entry_is_listed_but_read_is_unsupported() {
     let error = reader
         .read_entry_bytes(&ArcPath::parse("hello.txt").unwrap())
         .unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.kind, ErrorKind::PasswordRequired);
     assert_eq!(error.entry.as_deref(), Some("hello.txt"));
+}
+
+#[test]
+fn listing_beyond_entry_cap_reports_limit_exceeded() {
+    let limits = Limits {
+        max_entries: 1,
+        ..Limits::default()
+    };
+    match RarReader::open_with_limits(&fixture("sample.rar"), &limits) {
+        Ok(_) => panic!("RAR listing exceeded the entry cap but still opened"),
+        Err(error) => assert_eq!(error.kind, ErrorKind::LimitExceeded),
+    }
 }
 
 #[test]

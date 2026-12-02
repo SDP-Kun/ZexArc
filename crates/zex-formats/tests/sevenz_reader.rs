@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime};
 use sevenz_rust2::encoder_options::AesEncoderOptions;
 use sevenz_rust2::{ArchiveEntry, ArchiveWriter, EncoderMethod, NtTime, SourceReader};
 use zex_core::encoding::Encoding;
+use zex_core::limits::Limits;
 use zex_core::{ArcPath, ArchiveReader, ErrorKind, MtimeKind};
 use zex_formats::sevenz_fmt::SevenZReader;
 
@@ -36,6 +37,23 @@ fn make_encrypted_7z(name: &str, data: &[u8]) -> Vec<u8> {
         EncoderMethod::LZMA2.into(),
     ]);
     writer.set_encrypt_header(false);
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file(name),
+            Some(Cursor::new(data.to_vec())),
+        )
+        .unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+/// 构造头加密（`-mhe`）的 7z 归档：连条目表都需要密码。
+fn make_header_encrypted_7z(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    writer.set_content_methods(vec![
+        AesEncoderOptions::new("secret".into()).into(),
+        EncoderMethod::LZMA2.into(),
+    ]);
+    writer.set_encrypt_header(true);
     writer
         .push_archive_entry(
             ArchiveEntry::new_file(name),
@@ -138,7 +156,7 @@ fn truncated_7z_reports_corrupt() {
 }
 
 #[test]
-fn encrypted_7z_entry_read_is_unsupported() {
+fn encrypted_7z_entry_read_requires_password() {
     let f = write_temp(&make_encrypted_7z("secret.txt", b"top secret"));
 
     let mut reader = SevenZReader::open(f.path()).unwrap();
@@ -150,7 +168,7 @@ fn encrypted_7z_entry_read_is_unsupported() {
     let error = reader
         .read_entry_bytes(&ArcPath::parse("secret.txt").unwrap())
         .unwrap_err();
-    assert_eq!(error.kind, ErrorKind::Unsupported);
+    assert_eq!(error.kind, ErrorKind::PasswordRequired);
     assert_eq!(error.entry.as_deref(), Some("secret.txt"));
 }
 
@@ -166,7 +184,7 @@ fn reads_plain_entry_before_encrypted_block() {
     assert_eq!(entries[1].path.as_str(), "secret.txt");
     assert!(entries[1].encrypted);
 
-    // 只解码目标块：后面的加密块不能被构建，否则空密码会返回 Unsupported。
+    // 只解码目标块：后面的加密块不能被构建，否则空密码会返回需要密码。
     assert_eq!(
         reader
             .read_entry_bytes(&ArcPath::parse("plain.txt").unwrap())
@@ -178,8 +196,32 @@ fn reads_plain_entry_before_encrypted_block() {
             .read_entry_bytes(&ArcPath::parse("secret.txt").unwrap())
             .unwrap_err()
             .kind,
-        ErrorKind::Unsupported
+        ErrorKind::PasswordRequired
     );
+}
+
+#[test]
+fn header_encrypted_7z_cannot_be_listed() {
+    let f = write_temp(&make_header_encrypted_7z("secret.txt", b"top secret"));
+
+    let Err(error) = SevenZReader::open(f.path()) else {
+        panic!("header-encrypted 7z must not list entries without a password");
+    };
+    assert_eq!(error.kind, ErrorKind::PasswordRequired);
+}
+
+#[test]
+fn listing_beyond_entry_cap_reports_limit_exceeded() {
+    let f = write_temp(&make_7z(&[("a.txt", b"a"), ("b.txt", b"b")]));
+    let limits = Limits {
+        max_entries: 1,
+        ..Limits::default()
+    };
+
+    match SevenZReader::open_with_limits(f.path(), &limits) {
+        Ok(_) => panic!("7z listing exceeded the entry cap but still opened"),
+        Err(error) => assert_eq!(error.kind, ErrorKind::LimitExceeded),
+    }
 }
 
 #[test]

@@ -30,11 +30,13 @@ P1 已完成格式扩展：新增压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz`
 | TAR（`.tar`） | ✅ | — | P0 | 纯 TAR |
 | 压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz` / `.tar.zst`） | ✅ | — | P1 | 自动识别内层 TAR，列出条目并解压 |
 | 单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`） | ✅ | — | P1 | 显示一个条目，解压为去掉压缩扩展名的原文件名 |
-| 7z（`.7z`） | ✅ | — | P1 | 非加密归档可列出并解压；加密归档列表可见、读取暂不支持 |
-| RAR（RAR4 / RAR5，`.rar`） | 只读 | 永不支持 | P1 | 非加密归档可列出并解压；见下方「为什么 RAR 只能读」 |
+| 7z（`.7z`） | ✅ | — | P1 | 内容加密可列出、读取提示需要密码；头部加密（`-mhe`）无法列出 |
+| RAR（RAR4 / RAR5，`.rar`） | 只读 | 永不支持 | P1 | 内容加密可列出、读取提示需要密码；头部加密（`-hp`）无法列出；见下方「为什么 RAR 只能读」 |
 | ISO、CAB、LZH、cpio、ar | 规划 | 部分规划 | P1.x– | 冷门只读格式按需启用 |
 
-P0 只做读取与解压，创建压缩包从 P1 开始。
+P0 与 P1 都只做读取与解压，创建压缩包尚未开始。
+
+加密归档的边界：**内容加密**（7z 未启用 `-mhe`、RAR 未启用 `-hp`）的条目表可以正常列出，读取条目时提示「此条目已加密，密码功能尚未支持」；**头部加密**（7z `-mhe`、RAR `-hp`）连条目表都无法读取，打开归档时即返回需要密码。密码输入属于后续 Wave。
 
 ### 为什么 RAR 只能读、不能写
 
@@ -76,6 +78,7 @@ npm run tauri build
 安装目录中与 `ZexArch.exe` 同级会随包放置以下许可文件：
 
 - `THIRD-PARTY-NOTICES.md`
+- `THIRD-PARTY-LICENSES.txt`（由 `Cargo.lock` 中全部 crates 的许可证文本生成）
 - `LICENSE-MIT`
 - `LICENSE-APACHE`
 - `THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`
@@ -99,7 +102,7 @@ npm run build
 
 CI 定义在 `.github/workflows/ci.yml`：
 
-- `rust-windows`：格式检查、Clippy（警告即错误）、全工作区测试
+- `rust-windows`：安装包资源存在性检查、格式检查、Clippy（警告即错误）、全工作区测试
 - `msrv`：Windows 上安装 Rust 1.100.1，运行 `cargo +1.100.1 check --workspace`
 - `rust-linux`：`cargo test -p zex-core -p zex-formats`，保证核心库不依赖 Windows
 - `ui`：Node 22，类型检查、Vitest、生产构建
@@ -122,4 +125,4 @@ CI 定义在 `.github/workflows/ci.yml`：
 
 本项目以 **MIT OR Apache-2.0** 双许可发布，可任选其一。全文见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
 
-第三方依赖的许可与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。
+第三方依赖的许可与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，安装包随附的完整许可证文本见 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)（由 `Cargo.lock` 生成）。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。

@@ -5,8 +5,18 @@ crates listed below. This file records their licenses and attributions; it is
 not a substitute for the full license texts shipped by each package.
 
 The full MIT and Apache-2.0 texts are in [`LICENSE-MIT`](LICENSE-MIT) and
-[`LICENSE-APACHE`](LICENSE-APACHE). The BSD, Zlib, bzip2 and UnRAR texts are
-included in the corresponding package sources (usable from crates.io).
+[`LICENSE-APACHE`](LICENSE-APACHE). The installer also ships
+[`THIRD-PARTY-LICENSES.txt`](THIRD-PARTY-LICENSES.txt), which collects one copy
+of every license file found in the registry packages listed in `Cargo.lock`
+(duplicates are grouped) and lists crates that ship no license file with their
+declared SPDX expression. Regenerate it after changing dependencies:
+
+```bash
+python tools/gen-third-party-licenses.py
+```
+
+The BSD, Zlib, bzip2 and UnRAR texts are included in the corresponding package
+sources (usable from crates.io).
 
 ## unrar-rs 0.16.10
 
@@ -34,9 +44,9 @@ The `unrar-rs` license contains this further condition:
 The `unrar-rs` license also states: "A binary distribution must include this
 file." The exact license text is copied verbatim to
 [`THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`](THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt).
-The NSIS bundle ships that file, this notice, `LICENSE-MIT` and
-`LICENSE-APACHE` in the installation directory next to the executable; see
-`apps/desktop/src-tauri/tauri.conf.json`.
+The NSIS bundle ships that file, this notice, `THIRD-PARTY-LICENSES.txt`,
+`LICENSE-MIT` and `LICENSE-APACHE` in the installation directory next to the
+executable; see `apps/desktop/src-tauri/tauri.conf.json`.
 
 ## Archive readers
 
@@ -44,7 +54,8 @@ The NSIS bundle ships that file, this notice, `LICENSE-MIT` and
 | --- | --- | --- | --- |
 | `zip` | 2.6.1 | MIT | zip-rs contributors |
 | `tar` | 0.4.46 | MIT OR Apache-2.0 | tar-rs contributors |
-| `sevenz-rust2` | 0.20.2 | Apache-2.0 | sevenz-rust2 contributors |
+| `sevenz-rust2` | 0.27.0 | Apache-2.0 | sevenz-rust2 contributors |
+| `lzma-rust2` | 0.26.0 | Apache-2.0 | lzma-rust2 contributors (pure-Rust LZMA / LZMA2) |
 | `xz2` | 0.1.7 | MIT OR Apache-2.0 | xz2-rs contributors |
 | `lzma-sys` | 0.1.20 | MIT OR Apache-2.0 | Bundles liblzma from XZ Utils; liblzma is in the public domain. |
 | `zstd` | 0.14.5 | BSD-3-Clause | zstd-rs contributors |
