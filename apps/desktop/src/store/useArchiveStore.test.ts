@@ -286,6 +286,58 @@ describe("extractSelected", () => {
     expect(invokeMock).not.toHaveBeenCalled();
     expect(useArchiveStore.getState().status).toBe("ready");
   });
+
+  it("retries a failed selection with the same entries", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    let attempts = 0;
+
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject({ kind: "Io", entry: "a.txt" });
+        }
+        return Promise.resolve({
+          written: 1,
+          skipped: 0,
+          bytes: 5,
+          renamed: [],
+        });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractSelected(["a.txt"], "D:\\output");
+
+    expect(useArchiveStore.getState().task).toMatchObject({
+      dest: "D:\\output",
+      entries: ["a.txt"],
+      status: "error",
+    });
+
+    await useArchiveStore.getState().retryTask();
+
+    const extractCalls = invokeMock.mock.calls.filter(
+      ([command]) => command === "extract_archive",
+    );
+    expect(extractCalls).toHaveLength(2);
+    expect(extractCalls[1]?.[1]).toEqual({
+      path: LISTING.path,
+      request: {
+        dest: "D:\\output",
+        conflict: "overwrite",
+        entries: ["a.txt"],
+      },
+    });
+    expect(useArchiveStore.getState().task?.status).toBe("done");
+    expect(consoleError).toHaveBeenCalled();
+  });
 });
 
 describe("cancel", () => {

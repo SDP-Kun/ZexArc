@@ -39,7 +39,7 @@ it("auto-closes a later success after cancelling while hovered", () => {
     status: "extracting",
     archivePath: "C:\\archives\\sample.zip",
     progress: { done: 1, total: 10 },
-    task: { dest: "D:\\out", status: "running", error: null },
+    task: { dest: "D:\\out", entries: null, status: "running", error: null },
   });
 
   render(<ProgressDialog />);
@@ -54,7 +54,7 @@ it("auto-closes a later success after cancelling while hovered", () => {
     useArchiveStore.setState({
       status: "ready",
       progress: { done: 10, total: 10 },
-      task: { dest: "D:\\out", status: "done", error: null },
+      task: { dest: "D:\\out", entries: null, status: "done", error: null },
     });
   });
   expect(screen.getByRole("dialog")).toBeInTheDocument();

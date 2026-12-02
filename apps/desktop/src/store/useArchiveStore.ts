@@ -36,6 +36,8 @@ export interface ArchiveProgress {
 export interface ExtractTask {
   /** 解压目标目录。 */
   dest: string;
+  /** 本次任务的条目选择；`null` 表示全量，重试时原样重放。 */
+  entries: string[] | null;
   status: ExtractTaskStatus;
   /** 失败原因；`status === "error"` 时非空。 */
   error: ArchiveErrorDto | null;
@@ -66,6 +68,8 @@ export interface ArchiveState {
   extractTo: (dest: string) => Promise<void>;
   /** 只解压 `paths` 指定的条目到 `dest`。 */
   extractSelected: (paths: string[], dest: string) => Promise<void>;
+  /** 用当前任务的原始目标与条目选择重试。 */
+  retryTask: () => Promise<void>;
   /** 取消正在执行的解压任务。 */
   cancel: () => Promise<void>;
   /** 关闭已结束（成功）的解压对话框。 */
@@ -120,7 +124,12 @@ async function runExtract(
     status: "extracting",
     error: null,
     progress: { done: 0, total: 0 },
-    task: { dest, status: "running", error: null },
+    task: {
+      dest,
+      entries: entries === null ? null : [...entries],
+      status: "running",
+      error: null,
+    },
   });
 
   try {
@@ -247,6 +256,14 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
       return Promise.resolve();
     }
     return runExtract(set, get, dest, paths);
+  },
+
+  retryTask: () => {
+    const task = get().task;
+    if (task === null || task.status !== "error") {
+      return Promise.resolve();
+    }
+    return runExtract(set, get, task.dest, task.entries);
   },
 
   cancel: async () => {

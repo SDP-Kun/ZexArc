@@ -28,7 +28,7 @@ export function ProgressDialog() {
   const progress = useArchiveStore((state) => state.progress);
   const archivePath = useArchiveStore((state) => state.archivePath);
   const cancel = useArchiveStore((state) => state.cancel);
-  const extractTo = useArchiveStore((state) => state.extractTo);
+  const retryTask = useArchiveStore((state) => state.retryTask);
   const dismissTask = useArchiveStore((state) => state.dismissTask);
 
   const [hovered, setHovered] = useState(false);
@@ -223,7 +223,7 @@ export function ProgressDialog() {
               <button
                 type="button"
                 className="zx-button zx-button--primary"
-                onClick={() => void extractTo(task.dest)}
+                onClick={() => void retryTask()}
               >
                 {t("common.retry")}
               </button>

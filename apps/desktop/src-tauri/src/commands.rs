@@ -3,7 +3,6 @@
 //! Rust 侧只返回机器可读错误（[`ArchiveErrorDto`]）；[`ArchiveError::detail`]
 //! 仅写入 stderr 供日志排查，不进入前端。
 
-use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -125,7 +124,9 @@ pub struct ExtractRequest {
     pub conflict: ConflictPolicyDto,
     /// 只解压这些条目；`None` 表示全量。
     ///
-    /// 文件按精确路径匹配；目录按 `<path>/` 前缀匹配，并包含目录自身。
+    /// 不带结尾 `/` 的选择只做文件精确匹配；带结尾 `/` 的选择按目录处理，
+    /// 匹配目录条目自身及其 `<path>/` 下的全部子项。结尾 `/` 是区分同名
+    /// 文件与目录的唯一依据。
     #[serde(default)]
     pub entries: Option<Vec<String>>,
 }
@@ -459,10 +460,12 @@ fn is_stale(modified: SystemTime, now: SystemTime, max_age: Duration) -> bool {
 
 /// 按请求的条目列表过滤归档清单。
 ///
-/// `None` 保持全量；文件按精确路径匹配，目录（含没有显式目录条目的隐式
-/// 目录）按 `<path>/` 前缀匹配，并包含目录自身。过滤后为空时报
-/// [`ErrorKind::Unsupported`]，detail 只用于日志。选择通常只有一项，
-/// 因此按清单逐条与选择比较即可。
+/// `None` 保持全量。选择以结尾 `/` 区分类型：
+/// - 不带 `/`：只匹配同路径的文件条目（`!is_dir`），不会展开同名目录；
+/// - 带 `/`：匹配同路径的目录条目自身，以及 `<path>/` 下的全部子项；
+///   同名文件条目不会被包含。
+///
+/// 过滤后为空时报 [`ErrorKind::Unsupported`]，detail 只用于日志。
 fn filter_entries(
     entries: Vec<Entry>,
     selection: Option<&[String]>,
@@ -471,12 +474,30 @@ fn filter_entries(
         return Ok(entries);
     };
 
-    let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+    let selectors: Vec<(&str, bool)> = selection
+        .iter()
+        .filter_map(|selected| {
+            let is_dir = selected.ends_with('/');
+            let path = selected.trim_end_matches('/');
+            if path.is_empty() {
+                None
+            } else {
+                Some((path, is_dir))
+            }
+        })
+        .collect();
+
     let filtered: Vec<Entry> = entries
         .into_iter()
         .filter(|entry| {
             let path = entry.path.as_str();
-            selected.contains(path) || selected.iter().any(|dir| is_descendant(path, dir))
+            selectors.iter().any(|&(selected, is_dir)| {
+                if is_dir {
+                    (entry.is_dir && path == selected) || is_descendant(path, selected)
+                } else {
+                    !entry.is_dir && path == selected
+                }
+            })
         })
         .collect();
 
@@ -633,13 +654,43 @@ mod tests {
             entry("other.txt", false),
         ];
 
-        let selected = vec!["nested".to_owned()];
+        let selected = vec!["nested/".to_owned()];
         let filtered = filter_entries(all, Some(&selected)).unwrap();
 
         assert_eq!(
             paths(&filtered),
             ["nested", "nested/a.txt", "nested/deep/b.txt"]
         );
+    }
+
+    #[test]
+    fn filter_distinguishes_a_file_from_a_same_named_directory() {
+        let all = vec![
+            entry("docs", false),
+            entry("docs", true),
+            entry("docs/a.txt", false),
+        ];
+
+        let file_selection = vec!["docs".to_owned()];
+        let files = filter_entries(all.clone(), Some(&file_selection)).unwrap();
+        assert_eq!(paths(&files), ["docs"]);
+        assert!(!files[0].is_dir);
+
+        let directory_selection = vec!["docs/".to_owned()];
+        let subtree = filter_entries(all, Some(&directory_selection)).unwrap();
+        assert_eq!(paths(&subtree), ["docs", "docs/a.txt"]);
+        assert!(subtree[0].is_dir);
+    }
+
+    #[test]
+    fn filter_does_not_expand_a_file_selection_into_a_directory() {
+        let all = vec![entry("nested", true), entry("nested/a.txt", false)];
+
+        let selected = vec!["nested".to_owned()];
+        let error = filter_entries(all, Some(&selected)).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Unsupported);
+        assert_eq!(error.detail, "no matching entries");
     }
 
     #[test]
@@ -650,7 +701,7 @@ mod tests {
             entry("other.txt", false),
         ];
 
-        let selected = vec!["nested".to_owned()];
+        let selected = vec!["nested/".to_owned()];
         let filtered = filter_entries(all, Some(&selected)).unwrap();
 
         assert_eq!(paths(&filtered), ["nested/a.txt", "nested/deep/b.txt"]);

@@ -20,6 +20,7 @@ import {
   toArchiveErrorDto,
 } from "./lib/commands";
 import { isExecutableEntryPath } from "./lib/openEntry";
+import { extractionSelection } from "./lib/tree";
 import type { ArchiveErrorDto, Entry } from "./lib/types";
 import { useArchiveStore } from "./store/useArchiveStore";
 import "./styles/app.css";
@@ -131,7 +132,7 @@ export default function App() {
     try {
       const dest = await pickDirectory(t("progress.chooseDestination"));
       if (dest !== null) {
-        await extractSelected([entry.path], dest);
+        await extractSelected([extractionSelection(entry)], dest);
       }
     } catch (dialogError) {
       console.error("zex-arch: destination dialog failed", dialogError);

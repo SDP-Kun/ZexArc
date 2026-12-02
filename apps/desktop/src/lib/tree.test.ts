@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { Entry } from "./types";
-import { buildTree, listAt } from "./tree";
+import { buildTree, extractionSelection, flattenVisible, listAt } from "./tree";
 
 function entry(path: string, isDir = false): Entry {
   return {
@@ -154,5 +154,55 @@ describe("listAt", () => {
       "aardvark.txt",
       "zeta.txt",
     ]);
+  });
+});
+
+describe("flattenVisible", () => {
+  const root = buildTree([
+    entry("alpha/", true),
+    entry("alpha/b/", true),
+    entry("alpha/b/c/", true),
+    entry("beta/", true),
+    entry("beta/file.txt"),
+    entry("root.txt"),
+  ]);
+  const pathsAt = (expanded: string[]) =>
+    flattenVisible(root, new Set(expanded)).map((row) => row.node.path);
+  const depths = (expanded: string[]) =>
+    flattenVisible(root, new Set(expanded)).map((row) => row.depth);
+
+  it("shows the root and nothing else when collapsed", () => {
+    expect(pathsAt([])).toEqual([""]);
+  });
+
+  it("includes only children of expanded directories", () => {
+    expect(pathsAt([""])).toEqual(["", "alpha", "beta"]);
+    expect(pathsAt(["", "alpha"])).toEqual(["", "alpha", "alpha/b", "beta"]);
+  });
+
+  it("reports the depth of every visible node", () => {
+    expect(depths(["", "alpha", "alpha/b"])).toEqual([0, 1, 2, 3, 1]);
+  });
+
+  it("ignores expanded paths that are not in the tree", () => {
+    expect(pathsAt(["", "missing"])).toEqual(["", "alpha", "beta"]);
+  });
+
+  it("does not include files", () => {
+    expect(pathsAt(["", "alpha", "beta"])).not.toContain("beta/file.txt");
+  });
+});
+
+describe("extractionSelection", () => {
+  it("marks directories with a trailing slash", () => {
+    expect(extractionSelection({ path: "docs", is_dir: true })).toBe("docs/");
+    expect(extractionSelection({ path: "docs/", is_dir: true })).toBe("docs/");
+  });
+
+  it("keeps files unchanged", () => {
+    expect(extractionSelection({ path: "docs", is_dir: false })).toBe("docs");
+    expect(extractionSelection({ path: "dir/file.txt", is_dir: false })).toBe(
+      "dir/file.txt",
+    );
   });
 });

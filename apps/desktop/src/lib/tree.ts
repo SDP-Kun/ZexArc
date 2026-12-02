@@ -109,3 +109,51 @@ export function listAt(
     files: [...node.files].sort(byEntryName),
   };
 }
+
+/** 扁平化后的一行：节点与缩进层级。 */
+export interface VisibleTreeNode {
+  node: TreeNode;
+  depth: number;
+}
+
+/**
+ * 按展开状态扁平化目录树，供虚拟化侧栏只渲染可见行。
+ *
+ * 根节点始终可见；只有 `expanded` 中的目录才继续展开其直接子目录。
+ * 文件不属于侧栏，不参与扁平化。
+ */
+export function flattenVisible(
+  root: TreeNode,
+  expanded: ReadonlySet<string>,
+): VisibleTreeNode[] {
+  const visible: VisibleTreeNode[] = [];
+
+  const visit = (node: TreeNode, depth: number) => {
+    visible.push({ node, depth });
+    if (!expanded.has(node.path)) {
+      return;
+    }
+    for (const child of node.dirs) {
+      visit(child, depth + 1);
+    }
+  };
+
+  visit(root, 0);
+  return visible;
+}
+
+/**
+ * 右键解压时传给后端的路径。
+ *
+ * 目录追加结尾 `/`，让后端把同名文件与目录区分开：不带 `/` 的选择只匹配
+ * 文件，带 `/` 的选择匹配目录自身及其全部子项。
+ */
+export function extractionSelection(
+  entry: Pick<Entry, "path" | "is_dir">,
+): string {
+  if (!entry.is_dir) {
+    return entry.path;
+  }
+
+  return `${entry.path.replace(/\/+$/, "")}/`;
+}
