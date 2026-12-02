@@ -43,6 +43,12 @@ const FILETIME_TICKS_PER_SECOND: u64 = 10_000_000;
 /// 1601-01-01 到 1970-01-01 的秒数。
 const FILETIME_UNIX_EPOCH_SECONDS: i64 = 11_644_473_600;
 
+#[cfg(test)]
+thread_local! {
+    /// 测试用：`stream_entries` 实际交给块解码回调的条目数。
+    static DECODED_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 打开归档时缓存的条目元数据。
 ///
 /// 7z 的头部可能压缩甚至加密，但只需要解析一次；条目内容在读取时重新打开
@@ -342,19 +348,33 @@ impl ArchiveReader for SevenZReader {
                 return Err(archive_changed());
             }
 
-            let mut any_wanted = false;
-            for raw in &self.files[start..end] {
+            // 块内最后一个被请求的条目；它之后的数据无需解码。
+            let mut last_wanted: Option<usize> = None;
+            let mut has_wanted_stream = false;
+            for (offset, raw) in self.files[start..end].iter().enumerate() {
                 if sink.wants_entry(&raw.to_entry()?) {
-                    any_wanted = true;
-                    break;
+                    last_wanted = Some(start + offset);
+                    has_wanted_stream |= raw.has_stream;
                 }
             }
 
-            if any_wanted {
-                if block_is_encrypted(&archive, block_index) {
+            if let Some(last_wanted) = last_wanted {
+                if !has_wanted_stream {
+                    // 只请求了块内的空文件 / 目录：没有压缩数据要解码，直接按
+                    // 元数据顺序写出，避免为它们构建解码器。
+                    for raw in &self.files[start..=last_wanted] {
+                        cancel.check()?;
+                        let entry = raw.to_entry()?;
+                        if !sink.wants_entry(&entry) {
+                            continue;
+                        }
+                        sink.begin_entry(&entry)?;
+                        sink.end_entry()?;
+                    }
+                } else if block_is_encrypted(&archive, block_index) {
                     // 内容加密的块无法用空密码解码；逐个请求的条目在开始后
                     // 返回 PasswordRequired，与逐条 read_entry 的行为一致。
-                    for raw in &self.files[start..end] {
+                    for raw in &self.files[start..=last_wanted] {
                         cancel.check()?;
                         let entry = raw.to_entry()?;
                         if !sink.wants_entry(&entry) {
@@ -373,6 +393,7 @@ impl ArchiveReader for SevenZReader {
                 } else {
                     validate_block(&archive, block_index)
                         .map_err(|error| error.with_entry(self.files[start].name.clone()))?;
+                    let stop_after = last_wanted;
                     let decoder = BlockDecoder::new_with_memory_limit(
                         1,
                         MAX_DECODER_MEMORY_KB,
@@ -382,12 +403,17 @@ impl ArchiveReader for SevenZReader {
                         &mut source,
                     );
 
+                    // 最后一个请求条目正好是块尾时不能提前停止：交回 true 让库
+                    // 完成 CRC / 块大小校验；只有后面还有未请求条目时才跳过。
+                    let continue_after_stop = stop_after + 1 == end;
                     let mut index_in_group = 0usize;
                     let mut failure: Option<ArchiveError> = None;
                     let result = decoder.for_each_entries(&mut |decoded, reader| {
+                        #[cfg(test)]
+                        DECODED_ENTRIES.with(|decoded| decoded.set(decoded.get() + 1));
                         let current = start + index_in_group;
                         index_in_group += 1;
-                        if current >= end {
+                        if current > stop_after {
                             failure = Some(archive_changed());
                             return Ok(false);
                         }
@@ -410,8 +436,9 @@ impl ArchiveReader for SevenZReader {
                         };
                         if !sink.wants_entry(&entry) {
                             // 固体块内不能跳过前序数据；返回 true 让库把未读
-                            // 内容排空并继续下一个条目。
-                            return Ok(true);
+                            // 内容排空并继续下一个条目。到达最后一个请求条目
+                            // 且块内仍有后续条目时返回 false，停止块解码。
+                            return Ok(current < stop_after || continue_after_stop);
                         }
                         if let Err(error) = sink.begin_entry(&entry) {
                             failure = Some(error);
@@ -454,7 +481,7 @@ impl ArchiveReader for SevenZReader {
                             failure = Some(error);
                             return Ok(false);
                         }
-                        Ok(true)
+                        Ok(current < stop_after || continue_after_stop)
                     });
 
                     if let Some(error) = failure {
@@ -463,7 +490,7 @@ impl ArchiveReader for SevenZReader {
                     result.map_err(|error| {
                         read_error(error).with_entry(self.files[start].name.clone())
                     })?;
-                    if index_in_group != end - start {
+                    if index_in_group != stop_after - start + 1 {
                         return Err(ArchiveError::new(
                             ErrorKind::Corrupt,
                             "block entry count changed since the archive was opened",
@@ -749,6 +776,91 @@ fn read_io_error(error: &std::io::Error) -> ArchiveError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 只记录请求条目的流式 sink，用于验证选择性解压。
+    #[derive(Default)]
+    struct RecordingSink {
+        only: Option<String>,
+        current: String,
+        data: Vec<u8>,
+        entries: Vec<(String, Vec<u8>)>,
+    }
+
+    impl EntrySink for RecordingSink {
+        fn begin_entry(&mut self, entry: &Entry) -> Result<(), ArchiveError> {
+            self.current = entry.path.as_str().to_owned();
+            self.data.clear();
+            Ok(())
+        }
+
+        fn write(&mut self, data: &[u8]) -> Result<(), ArchiveError> {
+            self.data.extend_from_slice(data);
+            Ok(())
+        }
+
+        fn end_entry(&mut self) -> Result<(), ArchiveError> {
+            self.entries.push((
+                std::mem::take(&mut self.current),
+                std::mem::take(&mut self.data),
+            ));
+            Ok(())
+        }
+
+        fn wants_entry(&self, entry: &Entry) -> bool {
+            self.only
+                .as_ref()
+                .is_none_or(|only| entry.path.as_str() == only)
+        }
+    }
+
+    /// 只请求固体块的首条目时，解码器必须在该条目后停止，不再读取 / 校验块内
+    /// 其余条目。
+    #[test]
+    fn selective_stream_stops_after_last_wanted_entry() {
+        use std::io::{Cursor, Write};
+
+        use sevenz_rust2::{ArchiveWriter, SourceReader};
+
+        let payloads = [b"first".to_vec(), b"second".to_vec(), b"third".to_vec()];
+        let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+        let archive_entries = ["one.txt", "two.txt", "three.txt"]
+            .into_iter()
+            .map(ArchiveEntry::new_file)
+            .collect();
+        let readers = payloads
+            .iter()
+            .map(|data| SourceReader::new(Cursor::new(data.clone())))
+            .collect();
+        writer
+            .push_archive_entries(archive_entries, readers)
+            .unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(&bytes).unwrap();
+
+        let mut reader = SevenZReader::open(file.path()).unwrap();
+        assert_eq!(reader.entries().unwrap().len(), 3);
+
+        let mut sink = RecordingSink {
+            only: Some("one.txt".to_owned()),
+            ..RecordingSink::default()
+        };
+        DECODED_ENTRIES.with(|count| count.set(0));
+        reader
+            .stream_entries(&mut sink, &CancelToken::new())
+            .unwrap();
+
+        assert_eq!(
+            DECODED_ENTRIES.with(|count| count.get()),
+            1,
+            "block decoding must stop after the last requested entry"
+        );
+        assert_eq!(
+            sink.entries,
+            vec![("one.txt".to_owned(), b"first".to_vec())]
+        );
+    }
 
     /// 块的文件跨度越过文件表时拒绝，避免把不一致的缓存下标交给解码器。
     #[test]

@@ -165,13 +165,16 @@ pub trait ArchiveReader {
                 continue;
             }
             sink.begin_entry(&entry)?;
-            let mut writer = SinkWriter::new(sink);
-            let read_result = self.read_entry(&entry.path, &mut writer);
-            let write_result = writer.finish();
-            drop(writer);
-            // sink 错误（取消 / 限额 / 磁盘失败）优先于读取器包装出的错误。
-            write_result?;
-            read_result?;
+            // 目录没有内容流；旧管线从不为此调用 read_entry。
+            if !entry.is_dir {
+                let mut writer = SinkWriter::new(sink);
+                let read_result = self.read_entry(&entry.path, &mut writer);
+                let write_result = writer.finish();
+                drop(writer);
+                // sink 错误（取消 / 限额 / 磁盘失败）优先于读取器包装出的错误。
+                write_result?;
+                read_result?;
+            }
             sink.end_entry()?;
         }
         Ok(())

@@ -9,7 +9,7 @@
 //! 文件无法回滚，可能留下部分更新、部分未更新的状态——这是尽力而为的保证，
 //! 不承诺跨文件的原子性。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -140,8 +140,20 @@ fn run(
     cancel: &CancelToken,
     state: &mut RunState,
 ) -> Result<(), ArchiveError> {
+    // 空选择没有任何工作可做，也无需扫描 / 解码归档。
+    if entries.is_empty() {
+        return Ok(());
+    }
+
     let mut pipeline = PipelineSink::new(entries, opts, progress, cancel, state);
-    if reader.supports_stream_entries() {
+    // 流式读取器按归档顺序回调，只有调用方请求的顺序与归档顺序一致（请求项是
+    // 完整列表的按序子序列）时才能保持旧的可观察顺序（改名记录、进度事件）。
+    // 顺序不一致时回退到逐条路径，行为与旧实现完全相同。
+    let stream_in_order = reader.supports_stream_entries()
+        && reader
+            .entries()
+            .is_ok_and(|listing| is_subsequence(entries, &listing));
+    if stream_in_order {
         // 顺序流格式：一次扫描 / 解码，条目顺序由读取器保证。
         reader.stream_entries(&mut pipeline, cancel)?;
     } else {
@@ -163,6 +175,21 @@ fn run(
     pipeline.finish()
 }
 
+/// 判断 `requested` 是否是 `archive` 的按序子序列（只比较路径，重复项按出现次数）。
+fn is_subsequence(requested: &[Entry], archive: &[Entry]) -> bool {
+    let mut candidates = archive.iter();
+    for wanted in requested {
+        loop {
+            match candidates.next() {
+                Some(candidate) if candidate.path == wanted.path => break,
+                Some(_) => {}
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
 /// 解压管线：把 [`EntrySink`] 回调转换为目录创建、冲突处理、文件写入与回滚记录。
 ///
 /// `selection` 记录调用方请求的条目及次数；流式读取器会经过归档中的全部条目，
@@ -177,6 +204,10 @@ struct PipelineSink<'a> {
     selection: HashMap<String, usize>,
     /// 调用方请求顺序，用于报告未找到的条目。
     selection_order: Vec<String>,
+    /// 已经处理过的路径。同名条目只解压第一个：旧实现按路径查找，重复名称
+    /// 总是解析到首个条目；流式读取器会顺序经过每一个同名条目，必须在这里
+    /// 去重，否则 Overwrite 会让后一个（可能是恶意的）内容覆盖前一个。
+    seen: HashSet<String>,
     active: ActiveEntry<'a>,
 }
 
@@ -225,6 +256,7 @@ impl<'a> PipelineSink<'a> {
             state,
             selection,
             selection_order,
+            seen: HashSet::new(),
             active: ActiveEntry::Idle,
         }
     }
@@ -254,9 +286,16 @@ impl<'a> PipelineSink<'a> {
 
 impl EntrySink for PipelineSink<'_> {
     fn begin_entry(&mut self, entry: &Entry) -> Result<(), ArchiveError> {
-        let selected = match self.selection.get_mut(entry.path.as_str()) {
+        let path = entry.path.as_str();
+        if self.seen.contains(path) {
+            // 同名条目的后续出现一律跳过；首个条目已经写过目标。
+            self.active = ActiveEntry::Skipped;
+            return Ok(());
+        }
+        let selected = match self.selection.get_mut(path) {
             Some(remaining) if *remaining > 0 => {
-                *remaining -= 1;
+                // 调用方列表可能重复包含同一路径；首个出现即满足全部同名请求。
+                *remaining = 0;
                 true
             }
             _ => false,
@@ -265,6 +304,7 @@ impl EntrySink for PipelineSink<'_> {
             self.active = ActiveEntry::Skipped;
             return Ok(());
         }
+        self.seen.insert(path.to_owned());
 
         self.cancel.check()?;
         self.opts
@@ -391,9 +431,12 @@ impl EntrySink for PipelineSink<'_> {
     }
 
     fn wants_entry(&self, entry: &Entry) -> bool {
-        self.selection
-            .get(entry.path.as_str())
-            .is_some_and(|&remaining| remaining > 0)
+        let path = entry.path.as_str();
+        !self.seen.contains(path)
+            && self
+                .selection
+                .get(path)
+                .is_some_and(|&remaining| remaining > 0)
     }
 }
 

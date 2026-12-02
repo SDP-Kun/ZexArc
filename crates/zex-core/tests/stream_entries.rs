@@ -7,6 +7,7 @@ use zex_core::{ArcPath, ArchiveError, ArchiveReader, Entry, EntrySink, ErrorKind
 struct MapReader {
     order: Vec<String>,
     files: HashMap<String, Vec<u8>>,
+    dirs: Vec<String>,
     reads: Vec<String>,
 }
 
@@ -18,8 +19,15 @@ impl MapReader {
                 .iter()
                 .map(|(path, data)| (path.to_string(), data.to_vec()))
                 .collect(),
+            dirs: Vec::new(),
             reads: Vec::new(),
         }
+    }
+
+    fn with_dir(mut self, path: &str) -> Self {
+        self.order.push(path.to_owned());
+        self.dirs.push(path.to_owned());
+        self
     }
 }
 
@@ -34,7 +42,7 @@ impl ArchiveReader for MapReader {
                 compressed: None,
                 mtime: None,
                 mtime_kind: MtimeKind::Unix,
-                is_dir: false,
+                is_dir: self.dirs.contains(path),
                 encrypted: false,
             })
             .collect())
@@ -129,6 +137,28 @@ fn default_stream_entries_honours_wants_entry() {
 
     assert_eq!(sink.entries, vec![("b.txt".to_string(), b"bbb".to_vec())]);
     assert_eq!(reader.reads, ["b.txt"], "unwanted entries must not be read");
+}
+
+#[test]
+fn default_stream_entries_skips_read_entry_for_directories() {
+    let mut reader = MapReader::new(&[("a.txt", b"aaa")]).with_dir("nested");
+    let mut sink = RecordingSink::default();
+    reader
+        .stream_entries(&mut sink, &CancelToken::new())
+        .unwrap();
+
+    assert_eq!(
+        sink.entries,
+        vec![
+            ("a.txt".to_string(), b"aaa".to_vec()),
+            ("nested".to_string(), Vec::new()),
+        ]
+    );
+    assert_eq!(
+        reader.reads,
+        ["a.txt"],
+        "directories have no content to read"
+    );
 }
 
 #[test]
