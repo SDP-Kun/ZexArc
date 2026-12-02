@@ -9,15 +9,17 @@ pub enum PathError {
     Traversal,
     /// 路径是绝对路径（含盘符或 UNC）。
     Absolute,
-    /// 路径的末段是 Windows 保留设备名。
+    /// 路径的任一段是 Windows 保留设备名。
     Reserved,
-    /// 路径为空、只含分隔符或包含 NUL。
+    /// 路径为空、只含分隔符、包含 NUL 或 `:`（ADS），
+    /// 或有段以空格 / 点结尾。
     Invalid,
 }
 
 /// 已规范化、已校验的归档内部路径。
 ///
-/// 始终使用 `/` 作为分隔符，且保证是相对路径、不含 `..` 与保留设备名。
+/// 始终使用 `/` 作为分隔符，且保证是相对路径、不含 `..`、`:`（ADS）
+/// 与保留设备名，各段也不以空格或点结尾。
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ArcPath(String);
 
@@ -25,7 +27,8 @@ impl ArcPath {
     /// 解析并规范化一条归档内部路径。
     ///
     /// 规则依次为：拒绝 NUL / 空路径；把 `\` 统一成 `/`；拒绝绝对路径；
-    /// 丢弃空段与 `.`，遇到 `..` 即拒绝；拒绝 Windows 保留设备名。
+    /// 丢弃空段与 `.`，遇到 `..` 即拒绝；逐段拒绝 `:`（ADS）、Windows
+    /// 保留设备名，以及以空格 / 点结尾的段。
     pub fn parse(raw: &str) -> Result<Self, PathError> {
         if raw.contains('\0') {
             return Err(PathError::Invalid);
@@ -43,19 +46,27 @@ impl ArcPath {
 
         let mut segments = Vec::new();
         for segment in normalized.split('/') {
-            match segment {
-                "" | "." => {}
-                ".." => return Err(PathError::Traversal),
-                other => segments.push(other),
+            if matches!(segment, "" | ".") {
+                continue;
             }
+            if segment == ".." {
+                return Err(PathError::Traversal);
+            }
+            // 保留名先于尾部空格 / 点判定，使 `CON.` 仍归类为 Reserved。
+            if is_reserved(segment) {
+                return Err(PathError::Reserved);
+            }
+            if segment.contains(':') {
+                return Err(PathError::Invalid);
+            }
+            if segment.ends_with([' ', '.']) {
+                return Err(PathError::Invalid);
+            }
+            segments.push(segment);
         }
 
-        let last = segments.last().ok_or(PathError::Invalid)?;
-        let stem = last
-            .rsplit_once('.')
-            .map_or(*last, |(stem, _extension)| stem);
-        if is_reserved(stem) {
-            return Err(PathError::Reserved);
+        if segments.is_empty() {
+            return Err(PathError::Invalid);
         }
 
         Ok(Self(segments.join("/")))
@@ -80,7 +91,10 @@ fn has_drive_prefix(value: &str) -> bool {
     matches!(value.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
 }
 
-fn is_reserved(stem: &str) -> bool {
+fn is_reserved(segment: &str) -> bool {
+    let stem = segment
+        .rsplit_once('.')
+        .map_or(segment, |(stem, _extension)| stem);
     let upper = stem.to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || matches!(
@@ -137,6 +151,22 @@ mod tests {
         assert_eq!(ArcPath::parse("CON"), Err(PathError::Reserved));
         assert_eq!(ArcPath::parse("a/NUL.txt"), Err(PathError::Reserved));
         assert_eq!(ArcPath::parse("LPT9"), Err(PathError::Reserved));
+    }
+
+    #[test]
+    fn rejects_reserved_name_in_middle_segment() {
+        assert_eq!(ArcPath::parse("a/CON/b.txt"), Err(PathError::Reserved));
+    }
+
+    #[test]
+    fn rejects_ads_colon() {
+        assert_eq!(ArcPath::parse("a.txt:hidden"), Err(PathError::Invalid));
+    }
+
+    #[test]
+    fn rejects_trailing_dot_or_space() {
+        assert_eq!(ArcPath::parse("a.txt."), Err(PathError::Invalid));
+        assert_eq!(ArcPath::parse("a.txt "), Err(PathError::Invalid));
     }
 
     #[test]
