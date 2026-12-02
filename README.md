@@ -8,6 +8,8 @@
 
 P0 基础阶段已完成：可以打开 ZIP / TAR、浏览包内文件、解压到指定目录，支持实时进度、取消、覆盖 / 跳过冲突策略、中文文件名编码探测，以及浅色 / 深色 / 跟随系统主题和中英文切换。
 
+P1 已完成格式扩展：新增压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz` / `.tar.zst`）、单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`）、7z 与只读 RAR / RAR5；文件名编码探测同样覆盖这些格式。
+
 这是早期版本，格式覆盖面还很窄；完整路线图见[设计文档](docs/superpowers/specs/2026-12-02-zex-arc-design.md)。
 
 ## 特性
@@ -25,9 +27,12 @@ P0 基础阶段已完成：可以打开 ZIP / TAR、浏览包内文件、解压�
 | 格式 | 读取 | 写入 | 阶段 | 说明 |
 |---|---|---|---|---|
 | ZIP（`.zip`） | ✅ | — | P0 | 常规 ZIP；加密 ZIP 尚未支持 |
-| TAR（`.tar`） | ✅ | — | P0 | 纯 TAR；`.tar.gz` 等压缩容器在 P1 |
-| RAR / RAR5 | 只读 | 永不支持 | P1 | 见下方「为什么 RAR 只能读」 |
-| 7z、gz、xz、zst、bz2、ISO、CAB、LZH、cpio、ar | 规划 | 部分规划 | P1–1.x | 冷门只读格式按需启用 |
+| TAR（`.tar`） | ✅ | — | P0 | 纯 TAR |
+| 压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz` / `.tar.zst`） | ✅ | — | P1 | 自动识别内层 TAR，列出条目并解压 |
+| 单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`） | ✅ | — | P1 | 显示一个条目，解压为去掉压缩扩展名的原文件名 |
+| 7z（`.7z`） | ✅ | — | P1 | 非加密归档可列出并解压；加密归档列表可见、读取暂不支持 |
+| RAR / RAR5（`.rar`） | 只读 | 永不支持 | P1 | 非加密归档可列出并解压；见下方「为什么 RAR 只能读」 |
+| ISO、CAB、LZH、cpio、ar | 规划 | 部分规划 | P1.x– | 冷门只读格式按需启用 |
 
 P0 只做读取与解压，创建压缩包从 P1 开始。
 
@@ -100,7 +105,7 @@ CI 定义在 `.github/workflows/ci.yml`：
 ## 仓库结构
 
 - `crates/zex-core` — 平台无关的核心：领域类型、路径安全、编码探测、解压管线、取消与进度
-- `crates/zex-formats` — 格式适配器（当前为 ZIP 与 TAR）
+- `crates/zex-formats` — 格式适配器（ZIP、TAR、压缩流、7z、只读 RAR）
 - `apps/desktop` — React + TypeScript 前端
 - `apps/desktop/src-tauri` — Tauri 壳，只做命令转发与事件推送
 - `tools/icon-gen` — SVG 到 PNG / ICO 的图标生成器

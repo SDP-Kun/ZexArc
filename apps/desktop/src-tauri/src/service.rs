@@ -14,6 +14,9 @@ use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
 use zex_core::reader::ArchiveReader;
 use zex_core::Entry;
+use zex_formats::compressed_fmt::CompressedReader;
+use zex_formats::rar_fmt::RarReader;
+use zex_formats::sevenz_fmt::SevenZReader;
 use zex_formats::tar_fmt::TarReader;
 use zex_formats::zip_fmt::ZipReader;
 
@@ -25,7 +28,8 @@ const HEAD_LEN: usize = 512;
 pub struct ArchiveListing {
     /// 归档文件路径（原样回显调用方传入的值）。
     pub path: String,
-    /// 格式标识：`"zip"` 或 `"tar"`。
+    /// 格式标识：`"zip"`、`"tar"`、`"7z"`、`"rar"`、`"gzip"`、`"bzip2"`、
+    /// `"xz"` 或 `"zstd"`。
     pub format: String,
     /// 文件名编码标识：`"utf-8"`、`"gbk"`、`"big5"`、`"shift-jis"`、`"cp437"`。
     pub encoding: String,
@@ -37,6 +41,11 @@ pub struct ArchiveListing {
 enum OpenedArchive {
     Zip(ZipReader),
     Tar(TarReader),
+    /// 压缩容器；同时保留外层算法的稳定标识（`gzip` / `bzip2` / `xz` /
+    /// `zstd`），因为读取器本身不暴露算法。
+    Compressed(CompressedReader, &'static str),
+    SevenZ(SevenZReader),
+    Rar(RarReader),
 }
 
 impl OpenedArchive {
@@ -45,6 +54,9 @@ impl OpenedArchive {
         match self {
             Self::Zip(_) => "zip",
             Self::Tar(_) => "tar",
+            Self::Compressed(_, format) => format,
+            Self::SevenZ(_) => "7z",
+            Self::Rar(_) => "rar",
         }
     }
 
@@ -53,6 +65,9 @@ impl OpenedArchive {
         match self {
             Self::Zip(reader) => reader.detected_encoding(),
             Self::Tar(reader) => reader.detected_encoding(),
+            Self::Compressed(reader, _) => reader.detected_encoding(),
+            Self::SevenZ(reader) => reader.detected_encoding(),
+            Self::Rar(reader) => reader.detected_encoding(),
         }
     }
 }
@@ -62,6 +77,9 @@ impl ArchiveReader for OpenedArchive {
         match self {
             Self::Zip(reader) => reader.entries(),
             Self::Tar(reader) => reader.entries(),
+            Self::Compressed(reader, _) => reader.entries(),
+            Self::SevenZ(reader) => reader.entries(),
+            Self::Rar(reader) => reader.entries(),
         }
     }
 
@@ -73,6 +91,9 @@ impl ArchiveReader for OpenedArchive {
         match self {
             Self::Zip(reader) => reader.read_entry(path, out),
             Self::Tar(reader) => reader.read_entry(path, out),
+            Self::Compressed(reader, _) => reader.read_entry(path, out),
+            Self::SevenZ(reader) => reader.read_entry(path, out),
+            Self::Rar(reader) => reader.read_entry(path, out),
         }
     }
 
@@ -80,6 +101,9 @@ impl ArchiveReader for OpenedArchive {
         match self {
             Self::Zip(reader) => reader.read_entry_bytes(path),
             Self::Tar(reader) => reader.read_entry_bytes(path),
+            Self::Compressed(reader, _) => reader.read_entry_bytes(path),
+            Self::SevenZ(reader) => reader.read_entry_bytes(path),
+            Self::Rar(reader) => reader.read_entry_bytes(path),
         }
     }
 }
@@ -105,14 +129,28 @@ pub fn list(path: &Path) -> Result<ArchiveListing, ArchiveError> {
 
 /// 按魔数打开归档；魔数无法识别时退回扩展名。
 fn open_archive(path: &Path) -> Result<OpenedArchive, ArchiveError> {
-    match detect_format(path)? {
+    let format = detect_format(path)?;
+    match format {
         Format::Zip => ZipReader::open(path).map(OpenedArchive::Zip),
         Format::Tar => TarReader::open(path).map(OpenedArchive::Tar),
-        other => Err(ArchiveError::new(
+        Format::Gzip => open_compressed(path, "gzip"),
+        Format::Bzip2 => open_compressed(path, "bzip2"),
+        Format::Xz => open_compressed(path, "xz"),
+        Format::Zstd => open_compressed(path, "zstd"),
+        Format::SevenZ => SevenZReader::open(path).map(OpenedArchive::SevenZ),
+        Format::Rar4 | Format::Rar5 => RarReader::open(path).map(OpenedArchive::Rar),
+        // ISO / CAB / LZH 仍属规划中的格式；`Format` 目前只有 ISO 变体，
+        // 其余未识别格式在 `detect_format` 阶段已按扩展名拒绝。
+        Format::Iso => Err(ArchiveError::new(
             ErrorKind::Unsupported,
-            format!("unsupported format: {other:?}"),
+            format!("unsupported format: {:?}", Format::Iso),
         )),
     }
+}
+
+/// 打开压缩容器，并保留外层算法的稳定格式标识。
+fn open_compressed(path: &Path, format: &'static str) -> Result<OpenedArchive, ArchiveError> {
+    CompressedReader::open(path).map(|reader| OpenedArchive::Compressed(reader, format))
 }
 
 /// 探测归档格式：优先魔数，其次 `.zip` / `.tar` 扩展名。
@@ -215,6 +253,204 @@ mod tests {
         std::fs::write(&truncated, b"PK").unwrap();
 
         let error = list(&truncated).unwrap_err();
+
+        assert_eq!(error.kind, ErrorKind::Corrupt);
+    }
+
+    /// gzip 压缩。
+    fn gzip(data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// bzip2 压缩。
+    fn bzip2(data: &[u8]) -> Vec<u8> {
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// xz 压缩。
+    fn xz(data: &[u8]) -> Vec<u8> {
+        let mut encoder = xz2::write::XzEncoder::new(Vec::new(), 6);
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// zstd 压缩。
+    fn zstd(data: &[u8]) -> Vec<u8> {
+        let mut encoder = zstd::stream::write::Encoder::new(Vec::new(), 3).unwrap();
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    /// 生成 gzip 压缩的 TAR：`readme.txt` 与 `nested/中文.txt`。
+    fn write_tar_gz(path: &Path) {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, data) in [
+            ("readme.txt", &b"hello"[..]),
+            ("nested/中文.txt", &b"world"[..]),
+        ] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, data).unwrap();
+        }
+        std::fs::write(path, gzip(&builder.into_inner().unwrap())).unwrap();
+    }
+
+    /// 生成普通 7z：`readme.txt` 与 `nested/中文.txt`。
+    fn write_7z(path: &Path) {
+        let mut writer =
+            sevenz_rust2::ArchiveWriter::new(std::io::Cursor::new(Vec::new())).unwrap();
+        for (name, data) in [
+            ("readme.txt", &b"hello"[..]),
+            ("nested/中文.txt", &b"world"[..]),
+        ] {
+            writer
+                .push_archive_entry(
+                    sevenz_rust2::ArchiveEntry::new_file(name),
+                    Some(std::io::Cursor::new(data.to_vec())),
+                )
+                .unwrap();
+        }
+        std::fs::write(path, writer.finish().unwrap().into_inner()).unwrap();
+    }
+
+    /// 仓库根目录下的 RAR 测试夹具。
+    fn rar_fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/rar")
+            .join(name)
+    }
+
+    #[test]
+    fn lists_tar_gz_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("bundle.tar.gz");
+        write_tar_gz(&archive);
+
+        let listing = list(&archive).unwrap();
+
+        assert_eq!(listing.format, "gzip");
+        assert_eq!(listing.encoding, "utf-8");
+        assert_eq!(
+            listing
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["readme.txt", "nested/中文.txt"]
+        );
+        assert_eq!(listing.entries[1].size, 5);
+
+        let mut reader = open_reader(&archive).unwrap();
+        assert_eq!(
+            reader
+                .read_entry_bytes(&ArcPath::parse("nested/中文.txt").unwrap())
+                .unwrap(),
+            b"world"
+        );
+    }
+
+    #[test]
+    fn lists_single_file_compressed_streams() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = b"hello compressed stream";
+
+        for (file_name, format, bytes) in [
+            ("notes.txt.gz", "gzip", gzip(payload)),
+            ("notes.txt.bz2", "bzip2", bzip2(payload)),
+            ("notes.txt.xz", "xz", xz(payload)),
+            ("notes.txt.zst", "zstd", zstd(payload)),
+        ] {
+            let archive = dir.path().join(file_name);
+            std::fs::write(&archive, bytes).unwrap();
+
+            let listing = list(&archive).unwrap();
+            assert_eq!(listing.format, format, "{file_name}");
+            assert_eq!(listing.entries.len(), 1, "{file_name}");
+            assert_eq!(listing.entries[0].path.as_str(), "notes.txt", "{file_name}");
+            assert_eq!(listing.encoding, "utf-8", "{file_name}");
+
+            let mut reader = open_reader(&archive).unwrap();
+            assert_eq!(
+                reader
+                    .read_entry_bytes(&ArcPath::parse("notes.txt").unwrap())
+                    .unwrap(),
+                payload,
+                "{file_name}"
+            );
+        }
+    }
+
+    #[test]
+    fn lists_7z_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("bundle.7z");
+        write_7z(&archive);
+
+        let listing = list(&archive).unwrap();
+
+        assert_eq!(listing.format, "7z");
+        assert_eq!(listing.encoding, "utf-8");
+        assert_eq!(
+            listing
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["readme.txt", "nested/中文.txt"]
+        );
+        assert_eq!(listing.entries[1].size, 5);
+
+        let mut reader = open_reader(&archive).unwrap();
+        assert_eq!(
+            reader
+                .read_entry_bytes(&ArcPath::parse("nested/中文.txt").unwrap())
+                .unwrap(),
+            b"world"
+        );
+    }
+
+    #[test]
+    fn lists_rar_archive() {
+        let archive = rar_fixture("sample.rar");
+
+        let listing = list(&archive).unwrap();
+
+        assert_eq!(listing.format, "rar");
+        assert_eq!(listing.encoding, "utf-8");
+        assert_eq!(listing.entries.len(), 4);
+        assert_eq!(
+            listing.entries.iter().filter(|entry| !entry.is_dir).count(),
+            3
+        );
+        assert!(listing
+            .entries
+            .iter()
+            .any(|entry| entry.path.as_str() == "中文名.txt"));
+
+        let mut reader = open_reader(&archive).unwrap();
+        assert_eq!(
+            reader
+                .read_entry_bytes(&ArcPath::parse("hello.txt").unwrap())
+                .unwrap(),
+            b"hello rar"
+        );
+    }
+
+    #[test]
+    fn truncated_gzip_reports_corrupt() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("cut.txt.gz");
+        let mut bytes = gzip(&b"hello gzip, truncated before the end".repeat(16));
+        bytes.truncate(bytes.len() * 2 / 3);
+        std::fs::write(&archive, bytes).unwrap();
+
+        let error = list(&archive).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Corrupt);
     }

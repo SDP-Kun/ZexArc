@@ -5098,15 +5098,21 @@ dependencies = [
 name = "zex-arch-app"
 version = "0.1.0"
 dependencies = [
+ "bzip2",
+ "flate2",
  "serde",
  "serde_json",
+ "sevenz-rust2",
+ "tar",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tempfile",
+ "xz2",
  "zex-core",
  "zex-formats",
  "zip",
+ "zstd",
 ]
 
 [[package]]
