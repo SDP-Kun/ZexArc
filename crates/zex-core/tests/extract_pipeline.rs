@@ -206,6 +206,27 @@ fn corrupted_source_cleans_up_partial_output() {
 }
 
 #[test]
+fn failed_overwrite_preserves_original_and_leaves_no_temp_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.txt"), "original").unwrap();
+    let mut reader = FakeReader::new([("a.txt", b"new".to_vec())]).failing_on("a.txt");
+    let err = extract(
+        &mut reader,
+        &[entry("a.txt", 3)],
+        &opts(dir.path(), ConflictPolicy::Overwrite),
+        &NoopProgress,
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Corrupt);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "original"
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn cancel_removes_directories_created_by_this_run() {
     let dir = tempfile::tempdir().unwrap();
     let mut reader = FakeReader::new([("nested/a.txt", b"aaa".to_vec())]);

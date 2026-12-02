@@ -2,11 +2,13 @@
 //!
 //! [`extract`] 把 [`ArchiveReader`] 中的条目流式写入目标目录，并在过程中执行
 //! 资源限额、冲突策略与取消检查。任何失败（含用户取消）都会回滚本次运行新建
-//! 的文件与目录；运行前已存在的文件即使被覆盖失败也不会被删除。
+//! 的文件与目录；运行前已存在的文件既不会被删除，也不会因覆盖失败而丢失内容——
+//! 覆盖模式先写同目录临时文件，成功后再原子替换目标。
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::entry::Entry;
 use crate::error::{ArchiveError, ErrorKind};
@@ -16,6 +18,9 @@ use crate::reader::ArchiveReader;
 
 /// 每写入这么多字节上报一次进度并检查取消。
 const PROGRESS_CHUNK: u64 = 64 * 1024;
+
+/// 覆盖写入时临时文件名的进程内序号，避免同进程内重名。
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Windows `MAX_PATH` 不含结尾 NUL 的字符数上限。
 #[cfg(windows)]
@@ -65,7 +70,8 @@ pub struct ExtractReport {
 ///
 /// 每个条目开始时检查取消信号与限额；文件内容按 64 KiB 分块上报进度并再次
 /// 检查取消。任一步失败都会逆序删除本次运行新建的文件，再逆序删除本次新建的
-/// 目录，因此失败后目标目录不会留下半成品；运行前已存在的文件不会被删除。
+/// 目录，因此失败后目标目录不会留下半成品。运行前已存在的文件不会被删除；
+/// 覆盖已有文件时先写临时文件，成功后才替换目标，失败时原内容保持不变。
 /// 全部成功后调用 [`ProgressSink::on_done`]。
 pub fn extract(
     reader: &mut dyn ArchiveReader,
@@ -151,16 +157,28 @@ fn run(
             continue;
         };
 
-        if let Some(parent) = target.parent() {
+        if let Some(parent) = target.path.parent() {
             create_dir_all_tracked(parent, &mut state.created_dirs)
                 .map_err(|error| io_error(error, entry.path.as_str()))?;
         }
 
-        let existed = target.exists();
-        let file = File::create(&target).map_err(|error| io_error(error, entry.path.as_str()))?;
-        if !existed {
-            state.created_files.push(target);
-        }
+        // 覆盖已有文件时写入同目录临时文件，成功后再原子替换，失败时原文件
+        // 保持字节级不变；目标原本不存在则直接写入最终路径。
+        let (write_path, file) = if target.replace_existing {
+            let parent = target.path.parent().unwrap_or_else(|| Path::new(""));
+            let (temp_path, file) =
+                create_temp_file(parent).map_err(|error| io_error(error, entry.path.as_str()))?;
+            state.created_files.push(temp_path.clone());
+            (temp_path, file)
+        } else {
+            let existed = target.path.exists();
+            let file =
+                File::create(&target.path).map_err(|error| io_error(error, entry.path.as_str()))?;
+            if !existed {
+                state.created_files.push(target.path.clone());
+            }
+            (target.path.clone(), file)
+        };
 
         let mut writer = EntryWriter::new(file, progress, cancel);
         let result = reader.read_entry(&entry.path, &mut writer);
@@ -168,17 +186,36 @@ fn run(
             writer.report_pending();
         }
         let flush_result = writer.file.flush();
-        state.report.bytes += writer.total;
+        let total = writer.total;
+        let aborted = writer.aborted;
+        drop(writer);
+        state.report.bytes += total;
 
-        if writer.aborted {
+        if aborted {
             return Err(cancelled_error());
         }
         flush_result.map_err(|error| io_error(error, entry.path.as_str()))?;
         result?;
 
+        if target.replace_existing {
+            std::fs::rename(&write_path, &target.path)
+                .map_err(|error| io_error(error, entry.path.as_str()))?;
+            // 临时文件已被移走；撤销回滚记录，避免清理阶段误删同名新文件。
+            debug_assert_eq!(state.created_files.last(), Some(&write_path));
+            state.created_files.pop();
+        }
+
         state.report.written += 1;
     }
     Ok(())
+}
+
+/// 冲突处理后的写入目标。
+struct ResolvedTarget {
+    /// 最终要写入的路径。
+    path: PathBuf,
+    /// 目标原本存在且策略为覆盖：必须先写临时文件再替换。
+    replace_existing: bool,
 }
 
 /// 按策略处理已存在的目标路径；返回 `None` 表示该条目被跳过。
@@ -187,13 +224,19 @@ fn resolve_conflict(
     policy: ConflictPolicy,
     entry: &Entry,
     report: &mut ExtractReport,
-) -> Option<PathBuf> {
+) -> Option<ResolvedTarget> {
     if !target.exists() {
-        return Some(target);
+        return Some(ResolvedTarget {
+            path: target,
+            replace_existing: false,
+        });
     }
 
     match policy {
-        ConflictPolicy::Overwrite => Some(target),
+        ConflictPolicy::Overwrite => Some(ResolvedTarget {
+            path: target,
+            replace_existing: true,
+        }),
         ConflictPolicy::Skip => {
             report.skipped += 1;
             None
@@ -207,7 +250,26 @@ fn resolve_conflict(
             report
                 .renamed
                 .push((entry.path.as_str().to_string(), final_name));
-            Some(renamed)
+            Some(ResolvedTarget {
+                path: renamed,
+                replace_existing: false,
+            })
+        }
+    }
+}
+
+/// 在 `dir` 中创建唯一命名的临时文件。
+///
+/// 文件名形如 `.zex-tmp-<pid>-<counter>`；用 `create_new` 创建，若极少数情况下
+/// 已被占用则递增序号重试，保证不会覆盖任何已有文件。
+fn create_temp_file(dir: &Path) -> std::io::Result<(PathBuf, File)> {
+    loop {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!(".zex-tmp-{}-{counter}", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
         }
     }
 }
