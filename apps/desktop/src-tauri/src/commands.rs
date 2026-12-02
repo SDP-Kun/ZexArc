@@ -680,6 +680,13 @@ mod tests {
         let subtree = filter_entries(all, Some(&directory_selection)).unwrap();
         assert_eq!(paths(&subtree), ["docs", "docs/a.txt"]);
         assert!(subtree[0].is_dir);
+
+        // 没有显式目录条目时，"docs/" 只匹配其子项，不会匹配同名文件。
+        let implied = vec![entry("docs", false), entry("docs/a.txt", false)];
+        let implied_files = filter_entries(implied.clone(), Some(&file_selection)).unwrap();
+        assert_eq!(paths(&implied_files), ["docs"]);
+        let implied_subtree = filter_entries(implied, Some(&directory_selection)).unwrap();
+        assert_eq!(paths(&implied_subtree), ["docs/a.txt"]);
     }
 
     #[test]
