@@ -35,7 +35,7 @@ use zex_core::{Entry, MtimeKind};
 
 /// 打开归档时缓存的条目元数据。
 struct RawEntry {
-    /// 引擎给出的原始名称；RAR 内可能使用 `\` 分隔。
+    /// 已解码的条目名称；RAR 内可能使用 `\` 分隔。
     name: String,
     /// 解压后的大小；多卷归档的成员在最终分卷头到达前可能未知。
     size: u64,

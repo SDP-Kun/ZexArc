@@ -66,6 +66,15 @@ npm run tauri build
 
 产物位于 `target/release/bundle/nsis/`。NSIS 安装器采用 `currentUser` 模式，安装到用户目录，**全程不需要管理员权限**。
 
+安装目录中与 `ZexArch.exe` 同级会随包放置以下许可文件：
+
+- `THIRD-PARTY-NOTICES.md`
+- `LICENSE-MIT`
+- `LICENSE-APACHE`
+- `THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`
+
+这些路径来自 `apps/desktop/src-tauri/tauri.conf.json` 的 `bundle.resources`；Windows 上 Tauri 的资源目录就是可执行文件所在目录。
+
 CI 不构建安装包：`npm run tauri build` 是手动 / 发布步骤。
 
 ## 测试
@@ -84,6 +93,7 @@ npm run build
 CI 定义在 `.github/workflows/ci.yml`：
 
 - `rust-windows`：格式检查、Clippy（警告即错误）、全工作区测试
+- `msrv`：Windows 上安装 Rust 1.100.1，运行 `cargo +1.100.1 check --workspace`
 - `rust-linux`：`cargo test -p zex-core -p zex-formats`，保证核心库不依赖 Windows
 - `ui`：Node 22，类型检查、Vitest、生产构建
 

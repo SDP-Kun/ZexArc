@@ -32,8 +32,11 @@ The `unrar-rs` license contains this further condition:
 > is not available, and in source code comments of resulting package.
 
 The `unrar-rs` license also states: "A binary distribution must include this
-file." Distributors of a ZexArch binary must ship the `unrar-rs` `LICENSE`
-file together with this notice.
+file." The exact license text is copied verbatim to
+[`THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`](THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt).
+The NSIS bundle ships that file, this notice, `LICENSE-MIT` and
+`LICENSE-APACHE` in the installation directory next to the executable; see
+`apps/desktop/src-tauri/tauri.conf.json`.
 
 ## Archive readers
 

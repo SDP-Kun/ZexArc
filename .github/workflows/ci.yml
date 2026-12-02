@@ -32,6 +32,8 @@ jobs:
   msrv:
     name: MSRV (Windows, 1.100.1)
     runs-on: windows-latest
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
     steps:
       - uses: actions/checkout@v4
 
@@ -39,7 +41,9 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      - run: cargo check --workspace
+      - run: rustup toolchain list
+      - run: cargo +1.100.1 --version
+      - run: cargo +1.100.1 check --workspace
 
   # Core crates must stay platform-agnostic; the Tauri shell is Windows-only in P0
   # and needs WebView2/MSVC, so it is only built by the rust-windows job.
