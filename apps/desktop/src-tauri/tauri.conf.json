@@ -30,6 +30,7 @@
     "targets": ["nsis"],
     "resources": {
       "../../../THIRD-PARTY-NOTICES.md": "THIRD-PARTY-NOTICES.md",
+      "../../../THIRD-PARTY-LICENSES.txt": "THIRD-PARTY-LICENSES.txt",
       "../../../LICENSE-MIT": "LICENSE-MIT",
       "../../../LICENSE-APACHE": "LICENSE-APACHE",
       "../../../THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt": "THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt"

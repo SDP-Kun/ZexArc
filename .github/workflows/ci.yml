@@ -21,6 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check bundle resources
+        shell: pwsh
+        run: ./tools/check-bundle-resources.ps1
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy,rustfmt
