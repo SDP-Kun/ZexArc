@@ -1,0 +1,29 @@
+{
+  "common": {
+    "open": "打开",
+    "extract": "解压到…",
+    "cancel": "取消",
+    "retry": "重试"
+  },
+  "archive": {
+    "empty": "拖入一个压缩包，或点「打开」",
+    "entries": "{{count}} 个项目",
+    "compressedOf": "压缩率 {{pct}}%"
+  },
+  "settings": {
+    "theme": "主题",
+    "themeSystem": "跟随系统",
+    "themeLight": "浅色",
+    "themeDark": "深色",
+    "language": "语言"
+  },
+  "errors": {
+    "WrongPassword": "密码错误",
+    "Corrupt": "压缩包已损坏",
+    "Unsupported": "不支持的格式",
+    "UnsafePath": "包内含有不安全路径",
+    "Io": "文件读写失败",
+    "Cancelled": "已取消",
+    "LimitExceeded": "超出解压限额"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "common": {
+    "open": "Open",
+    "extract": "Extract to…",
+    "cancel": "Cancel",
+    "retry": "Retry"
+  },
+  "archive": {
+    "empty": "Drop an archive here, or click “Open”",
+    "entries": "{{count}} items",
+    "compressedOf": "{{pct}}% of original size"
+  },
+  "settings": {
+    "theme": "Theme",
+    "themeSystem": "Follow system",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "language": "Language"
+  },
+  "errors": {
+    "WrongPassword": "Wrong password",
+    "Corrupt": "The archive is corrupted",
+    "Unsupported": "Unsupported format",
+    "UnsafePath": "The archive contains an unsafe path",
+    "Io": "File read or write failed",
+    "Cancelled": "Cancelled",
+    "LimitExceeded": "Extraction limit exceeded"
+  }
+}
