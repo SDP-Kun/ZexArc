@@ -1,3 +1,3 @@
 export default function App() {
-  return <main>ZexArch</main>;
+  return <main className="app-shell">ZexArch</main>;
 }
