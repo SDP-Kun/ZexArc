@@ -92,10 +92,11 @@ fn has_drive_prefix(value: &str) -> bool {
 }
 
 fn is_reserved(segment: &str) -> bool {
-    let stem = segment
-        .rsplit_once('.')
-        .map_or(segment, |(stem, _extension)| stem);
-    let upper = stem.to_ascii_uppercase();
+    // Windows 把第一个 `.` 之前的部分当作设备名，`NUL.tar.gz` 等价于 `NUL`。
+    let name = segment
+        .split_once('.')
+        .map_or(segment, |(name, _extensions)| name);
+    let upper = name.to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || matches!(
             upper.as_bytes(),
@@ -156,6 +157,24 @@ mod tests {
     #[test]
     fn rejects_reserved_name_in_middle_segment() {
         assert_eq!(ArcPath::parse("a/CON/b.txt"), Err(PathError::Reserved));
+    }
+
+    #[test]
+    fn rejects_reserved_name_with_multiple_extensions() {
+        assert_eq!(ArcPath::parse("NUL.tar.gz"), Err(PathError::Reserved));
+    }
+
+    #[test]
+    fn rejects_com_name_with_multiple_extensions() {
+        assert_eq!(ArcPath::parse("COM1.foo.bar"), Err(PathError::Reserved));
+    }
+
+    #[test]
+    fn rejects_reserved_name_with_multiple_extensions_in_middle_segment() {
+        assert_eq!(
+            ArcPath::parse("a/NUL.tar.gz/b.txt"),
+            Err(PathError::Reserved)
+        );
     }
 
     #[test]
