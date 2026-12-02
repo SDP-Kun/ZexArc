@@ -2,22 +2,107 @@
 
 免费、开源、界面好看的桌面压缩工具。Windows 首发，核心引擎保持平台无关。
 
+> **截图占位**：主界面（浅色主题、虚拟化文件列表、工具栏）。正式截图待补，建议存放在 `docs/assets/` 并在本段替换为图片。
+
 ## 状态
 
-早期开发中（P0 基础阶段）。当前只包含 `zex-core` 工作区骨架与基础领域类型。
+P0 基础阶段已完成：可以打开 ZIP / TAR、浏览包内文件、解压到指定目录，支持实时进度、取消、覆盖 / 跳过冲突策略、中文文件名编码探测，以及浅色 / 深色 / 跟随系统主题和中英文切换。
 
-## 目录
+这是早期版本，格式覆盖面还很窄；完整路线图见[设计文档](docs/superpowers/specs/2026-12-02-zex-arc-design.md)。
 
-- `crates/zex-core` — 平台无关的核心类型：路径安全校验、条目、错误模型
-- `docs/` — 设计文档与实施计划
+## 特性
 
-## 开发
+- **界面优先**：干净、克制、跟手的桌面体验，而不是把命令行工具套一层皮
+- **大包不卡**：文件列表虚拟滚动；解压在 Rust 侧执行，进度通过事件实时回传
+- **中文名不乱码**：优先读取 UTF-8 标志位，缺失时自动探测 GBK / Big5 / Shift-JIS / CP437
+- **路径安全**：拒绝 `..`、绝对路径和 Windows 保留名，避免解压穿越
+- **取消即停**：取消后清理未完成的输出，不留下半截文件
+- **双主题、双语**：浅色 / 深色 / 跟随系统，中文 / English，切换即时生效
+- **不联网、不收集遥测**
+
+## 格式支持
+
+| 格式 | 读取 | 写入 | 阶段 | 说明 |
+|---|---|---|---|---|
+| ZIP（`.zip`） | ✅ | — | P0 | 常规 ZIP；加密 ZIP 尚未支持 |
+| TAR（`.tar`） | ✅ | — | P0 | 纯 TAR；`.tar.gz` 等压缩容器在 P1 |
+| RAR / RAR5 | 只读（规划） | 永不支持 | P1 | 见下方「为什么 RAR 只能读」 |
+| 7z、gz、xz、zst、bz2、ISO、CAB、LZH、cpio、ar | 规划 | 部分规划 | P1–1.x | 冷门只读格式按需启用 |
+
+P0 只做读取与解压，创建压缩包从 P1 开始。
+
+### 为什么 RAR 只能读、不能写
+
+- RAR 的压缩算法是**闭源**的，没有公开规范。
+- 唯一可用的实现来自 RARLAB 的 UnRAR 源码，其许可允许解压，但**明确禁止**用它开发 RAR 兼容的压缩器。
+- 因此 ZexArch **只读取 RAR，永远不会创建 RAR 文件**；「压缩为 RAR」不会出现在界面里。
+
+计划用于 RAR 只读支持的 [`unrar-rs`](https://crates.io/crates/unrar-rs) 采用 **Apache-2.0 + UnRAR 限制条款**。该限制同样要求不得用于开发 RAR 兼容压缩器；本项目只把它用于读取 / 解压，不包含任何 RAR 压缩代码，因此合规。
+
+## 构建
+
+### 环境要求
+
+- **Rust 1.92+**（stable；Tauri 2.13 要求该版本）
+- **Node.js 22+**（i18next 27 要求）
+- Windows 10 1809+ / Windows 11，以及 WebView2 Runtime（Windows 11 自带）
+- Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」（Tauri 在 Windows 上需要 MSVC 链接器）
+- **不需要管理员权限**
+
+### 开发
 
 ```bash
-cargo test -p zex-core
-cargo clippy -p zex-core --all-targets -- -D warnings
+cd apps/desktop
+npm ci
+npm run tauri dev
 ```
+
+### 构建安装包
+
+```bash
+cd apps/desktop
+npm run tauri build
+```
+
+产物位于 `target/release/bundle/nsis/`。NSIS 安装器采用 `currentUser` 模式，安装到用户目录，**全程不需要管理员权限**。
+
+CI 不构建安装包：`npm run tauri build` 是手动 / 发布步骤。
+
+## 测试
+
+```bash
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+cd apps/desktop
+npm run typecheck
+npm test -- --run
+npm run build
+```
+
+CI 定义在 `.github/workflows/ci.yml`：
+
+- `rust-windows`：格式检查、Clippy（警告即错误）、全工作区测试
+- `rust-linux`：`cargo test -p zex-core -p zex-formats`，保证核心库不依赖 Windows
+- `ui`：Node 22，类型检查、Vitest、生产构建
+
+## 仓库结构
+
+- `crates/zex-core` — 平台无关的核心：领域类型、路径安全、编码探测、解压管线、取消与进度
+- `crates/zex-formats` — 格式适配器（当前为 ZIP 与 TAR）
+- `apps/desktop` — React + TypeScript 前端
+- `apps/desktop/src-tauri` — Tauri 壳，只做命令转发与事件推送
+- `tools/icon-gen` — SVG 到 PNG / ICO 的图标生成器
+- `docs/` — 设计文档与实施计划
+
+## 隐私
+
+- 不收集遥测，不上传任何数据，不发起网络请求。
+- 只读取用户主动打开或拖入的压缩包，只写入用户选择的目标目录。
 
 ## 许可
 
-MIT OR Apache-2.0
+本项目以 **MIT OR Apache-2.0** 双许可发布，可任选其一。全文见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
+
+第三方依赖的许可见 `Cargo.lock` 与 `apps/desktop/package-lock.json`。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。

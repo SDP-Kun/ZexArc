@@ -56,6 +56,7 @@
 | 约束 | 说明 |
 |---|---|
 | 语言 | Rust（引擎 + 后端），TypeScript/CSS（UI） |
+| 版本要求 | Rust 1.92+ / Node 22+ |
 | UI 框架 | Tauri 2.x |
 | 许可 | 双许可 MIT OR Apache-2.0 |
 | RAR | 只能解压，不能创建（UnRAR 授权明确禁止做 RAR 兼容压缩器） |

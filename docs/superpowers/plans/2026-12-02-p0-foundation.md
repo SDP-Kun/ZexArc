@@ -6,13 +6,13 @@
 
 **Architecture:** Rust workspace 分两层——`zex-core` 放类型、错误、路径安全、编码探测与解压管线，`zex-formats` 放各格式读写实现；Tauri 壳只做命令转发与事件推送，前端（React + TS）只负责呈现与交互。核心库不依赖 Tauri，为后续 CLI、macOS/Linux 与 HarmonyOS 复用留路。
 
-**Tech Stack:** Rust 1.80+ / edition 2021、Tauri 2、React 19 + TypeScript + Vite、`zip` 2、`tar` 0.4、`encoding_rs`、`i18next`、`@tanstack/react-virtual`、`zustand`、Vitest。
+**Tech Stack:** Rust 1.92+ / edition 2021、Node 22+、Tauri 2、React 19 + TypeScript + Vite、`zip` 2、`tar` 0.4、`encoding_rs`、`i18next`、`@tanstack/react-virtual`、`zustand`、Vitest。
 
 **Spec:** `docs/superpowers/specs/2026-12-02-zex-arc-design.md`
 
 ## Global Constraints
 
-- 版本：Rust edition 2021，`rust-version = "1.80"`；npm 依赖使用 `package-lock.json` 锁定
+- 版本：Rust edition 2021，`rust-version = "1.92"`；Node.js 22+；npm 依赖使用 `package-lock.json` 锁定
 - 许可：`MIT OR Apache-2.0`，仓库根放 `LICENSE-MIT` 与 `LICENSE-APACHE`
 - 平台：仅 Windows 10 1809+ 为发布目标；核心库不得出现 `#[cfg(windows)]` 之外的条件编译分支阻塞其他平台编译
 - 不拉起任何外部进程；允许静态链接 C/C++ 库
@@ -130,7 +130,7 @@ members = ["crates/zex-core"]   # Task 4 加 zex-formats，Task 8 加 Tauri 壳
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.92"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
