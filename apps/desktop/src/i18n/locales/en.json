@@ -42,7 +42,24 @@
     "themeDark": "Dark",
     "language": "Language",
     "languageZh": "中文",
-    "languageEn": "English"
+    "languageEn": "English",
+    "open": "Settings",
+    "title": "Settings",
+    "back": "Back",
+    "appearance": "Appearance",
+    "browsing": "Browsing",
+    "extraction": "Extraction",
+    "about": "About",
+    "defaultView": "Default view",
+    "conflict": "When files already exist",
+    "conflictOverwrite": "Overwrite",
+    "conflictSkip": "Skip",
+    "openFolderAfterExtract": "Open the destination folder after extracting",
+    "openFolderAfterExtractHint": "Applies to the next extraction.",
+    "version": "Version",
+    "license": "License",
+    "project": "Project",
+    "projectLink": "View on GitHub"
   },
   "view": {
     "label": "View",
@@ -54,8 +71,25 @@
   },
   "menu": {
     "label": "Item actions",
+    "open": "Open",
     "extractItem": "Extract this item…",
     "extractFolder": "Extract this folder…"
+  },
+  "openFile": {
+    "title": "Open executable?",
+    "warning": "Running this file may be unsafe. Only open archives you trust.",
+    "pathLabel": "Archive entry",
+    "runInTemp": "Extract to a temporary folder and run",
+    "runInFolder": "Extract to a folder and run"
+  },
+  "titlebar": {
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close",
+    "closeRunningTitle": "Extraction in progress",
+    "closeRunningBody": "Closing ZexArch will cancel the running extraction.",
+    "closeAnyway": "Close anyway"
   },
   "errors": {
     "WrongPassword": "Wrong password",

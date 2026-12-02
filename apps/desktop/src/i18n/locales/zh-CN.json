@@ -42,7 +42,24 @@
     "themeDark": "深色",
     "language": "语言",
     "languageZh": "中文",
-    "languageEn": "English"
+    "languageEn": "English",
+    "open": "设置",
+    "title": "设置",
+    "back": "返回",
+    "appearance": "外观",
+    "browsing": "浏览",
+    "extraction": "解压",
+    "about": "关于",
+    "defaultView": "默认目录视图",
+    "conflict": "目标已存在时",
+    "conflictOverwrite": "覆盖",
+    "conflictSkip": "跳过",
+    "openFolderAfterExtract": "解压后打开目标文件夹",
+    "openFolderAfterExtractHint": "对下一次解压生效。",
+    "version": "版本",
+    "license": "开源许可",
+    "project": "项目",
+    "projectLink": "在 GitHub 上查看"
   },
   "view": {
     "label": "视图",
@@ -54,8 +71,25 @@
   },
   "menu": {
     "label": "条目操作",
+    "open": "打开",
     "extractItem": "解压此项…",
     "extractFolder": "解压此文件夹…"
+  },
+  "openFile": {
+    "title": "打开可执行文件？",
+    "warning": "运行此文件可能不安全。请只打开你信任的归档内容。",
+    "pathLabel": "归档内路径",
+    "runInTemp": "解压到临时目录运行",
+    "runInFolder": "解压到指定目录后运行"
+  },
+  "titlebar": {
+    "minimize": "最小化",
+    "maximize": "最大化",
+    "restore": "还原",
+    "close": "关闭",
+    "closeRunningTitle": "正在解压",
+    "closeRunningBody": "关闭 ZexArch 将取消正在进行的解压。",
+    "closeAnyway": "仍然关闭"
   },
   "errors": {
     "WrongPassword": "密码错误",
