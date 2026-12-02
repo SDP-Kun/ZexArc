@@ -44,6 +44,14 @@
     "languageZh": "中文",
     "languageEn": "English"
   },
+  "view": {
+    "label": "视图",
+    "tree": "目录树",
+    "browser": "单栏",
+    "emptyDir": "此文件夹为空",
+    "expand": "展开 {{name}}",
+    "collapse": "折叠 {{name}}"
+  },
   "errors": {
     "WrongPassword": "密码错误",
     "Corrupt": "压缩包已损坏",

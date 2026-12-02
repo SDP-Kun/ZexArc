@@ -8,6 +8,11 @@ import {
   toArchiveErrorDto,
 } from "../lib/commands";
 import type { ArchiveErrorDto, Entry } from "../lib/types";
+import {
+  persistViewMode,
+  readViewMode,
+  type ViewMode,
+} from "../lib/viewMode";
 
 /**
  * 归档生命周期状态。
@@ -54,6 +59,10 @@ export interface ArchiveState {
   progress: ArchiveProgress | null;
   /** 当前解压任务；没有任务时为 null。 */
   task: ExtractTask | null;
+  /** 目录层级视图模式；持久化到 `localStorage['zx.viewMode']`。 */
+  viewMode: ViewMode;
+  /** 当前目录；`''` 表示根，两种视图共享。 */
+  currentDir: string;
   /** 打开归档并填充条目。 */
   openArchive: (path: string) => Promise<void>;
   /** 解压当前归档到 `dest`。 */
@@ -62,6 +71,10 @@ export interface ArchiveState {
   cancel: () => Promise<void>;
   /** 关闭已结束（成功）的解压对话框。 */
   dismissTask: () => void;
+  /** 切换视图并持久化。 */
+  setViewMode: (mode: ViewMode) => void;
+  /** 切换当前目录；打开新归档时自动回到根。 */
+  setCurrentDir: (dir: string) => void;
   setEntries: (entries: Entry[]) => void;
   setStatus: (status: ArchiveStatus) => void;
   setError: (error: ArchiveErrorDto | null) => void;
@@ -85,6 +98,8 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
   format: null,
   progress: null,
   task: null,
+  viewMode: readViewMode(),
+  currentDir: "",
 
   openArchive: async (path) => {
     if (get().status === "extracting") {
@@ -100,6 +115,7 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
       error: null,
       progress: null,
       task: null,
+      currentDir: "",
     });
 
     try {
@@ -224,6 +240,11 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
   },
 
   dismissTask: () => set({ task: null, progress: null }),
+  setViewMode: (mode) => {
+    persistViewMode(mode);
+    set({ viewMode: mode });
+  },
+  setCurrentDir: (dir) => set({ currentDir: dir }),
   setEntries: (entries) => set({ entries }),
   setStatus: (status) => set({ status }),
   setError: (error) => set({ error }),

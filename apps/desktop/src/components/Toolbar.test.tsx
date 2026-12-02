@@ -1,0 +1,40 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import i18n from "../i18n";
+import { ThemeProvider } from "../theme/ThemeProvider";
+import { Toolbar } from "./Toolbar";
+
+beforeEach(async () => {
+  localStorage.clear();
+  await i18n.changeLanguage("en");
+});
+
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
+
+describe("Toolbar view switch", () => {
+  it("marks the active view and reports changes", () => {
+    const onViewModeChange = vi.fn();
+
+    render(
+      <ThemeProvider>
+        <Toolbar viewMode="tree" onViewModeChange={onViewModeChange} />
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: "Tree" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "Browser" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Browser" }));
+    expect(onViewModeChange).toHaveBeenCalledWith("browser");
+  });
+});

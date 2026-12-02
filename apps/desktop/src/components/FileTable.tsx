@@ -9,6 +9,7 @@ import {
 import i18n, { useT } from "../i18n";
 import { formatBytes, formatTime } from "../lib/format";
 import type { Entry } from "../lib/types";
+import { FileIcon, FolderIcon } from "./icons";
 
 /** 文件表固定行高（px），与设计 token `--zx-row-h` 保持一致。 */
 export const ROW_HEIGHT = 32;
@@ -70,19 +71,16 @@ function useViewportHeight(ref: RefObject<HTMLDivElement | null>): number {
   return height;
 }
 
-/** 把完整路径拆成目录前缀与文件名，便于在名称列里弱化目录。 */
-function splitPath(path: string): { dir: string; name: string } {
+/** 取路径最后一段作为行内显示名（行只展示当前目录的直接子项）。 */
+function baseName(path: string): string {
   const normalized = path.replace(/\/+$/, "");
   const slash = normalized.lastIndexOf("/");
 
   if (slash < 0) {
-    return { dir: "", name: normalized };
+    return normalized;
   }
 
-  return {
-    dir: normalized.slice(0, slash + 1),
-    name: normalized.slice(slash + 1),
-  };
+  return normalized.slice(slash + 1);
 }
 
 function ratioPercent(entry: Entry): number | null {
@@ -91,43 +89,6 @@ function ratioPercent(entry: Entry): number | null {
   }
 
   return Math.round((entry.compressed / entry.size) * 100);
-}
-
-function FolderIcon() {
-  return (
-    <svg
-      className="zx-row-icon"
-      viewBox="0 0 16 16"
-      width="15"
-      height="15"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M1.75 4.25c0-.55.45-1 1-1h3.1l1.4 1.5h5.4c.55 0 1 .45 1 1v6c0 .55-.45 1-1 1h-9.9c-.55 0-1-.45-1-1v-7.5Z" />
-    </svg>
-  );
-}
-
-function FileIcon() {
-  return (
-    <svg
-      className="zx-row-icon"
-      viewBox="0 0 16 16"
-      width="15"
-      height="15"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.4"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M3.25 1.75h5.6l3.9 3.9v8.6h-9.5V1.75Z" />
-      <path d="M8.75 1.95V5.75h3.8" />
-    </svg>
-  );
 }
 
 function LockIcon() {
@@ -149,7 +110,14 @@ function LockIcon() {
   );
 }
 
-export function FileTable({ entries }: { entries: Entry[] }) {
+export function FileTable({
+  entries,
+  onOpenDir,
+}: {
+  entries: Entry[];
+  /** 双击目录行时调用；未提供时忽略双击（树形视图不导航）。 */
+  onOpenDir?: (path: string) => void;
+}) {
   const t = useT();
   const locale = i18n.language || "en";
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -206,6 +174,9 @@ export function FileTable({ entries }: { entries: Entry[] }) {
       </div>
 
       <div className="zx-table__viewport" ref={scrollRef}>
+        {entries.length === 0 && (
+          <div className="zx-table__empty">{t("view.emptyDir")}</div>
+        )}
         <div
           className="zx-table__canvas"
           role="rowgroup"
@@ -216,7 +187,7 @@ export function FileTable({ entries }: { entries: Entry[] }) {
             if (entry === undefined) {
               return null;
             }
-            const { dir, name } = splitPath(entry.path);
+            const name = baseName(entry.path);
             const ratio = ratioPercent(entry);
 
             return (
@@ -228,6 +199,11 @@ export function FileTable({ entries }: { entries: Entry[] }) {
                 data-row={virtualRow.index}
                 role="row"
                 aria-rowindex={virtualRow.index + 2}
+                onDoubleClick={() => {
+                  if (entry.is_dir) {
+                    onOpenDir?.(entry.path);
+                  }
+                }}
                 style={{
                   height: `${virtualRow.size}px`,
                   transform: `translateY(${virtualRow.start}px)`,
@@ -236,9 +212,6 @@ export function FileTable({ entries }: { entries: Entry[] }) {
                 <span className="zx-cell zx-cell--name" role="cell">
                   {entry.is_dir ? <FolderIcon /> : <FileIcon />}
                   <span className="zx-name" title={entry.path}>
-                    {dir !== "" && (
-                      <span className="zx-name__dir">{dir}</span>
-                    )}
                     {name}
                     {entry.is_dir ? "/" : ""}
                   </span>

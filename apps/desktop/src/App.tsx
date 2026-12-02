@@ -1,7 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 
+import { ArchiveView } from "./components/ArchiveView";
 import { EmptyState } from "./components/EmptyState";
-import { FileTable } from "./components/FileTable";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { StatusBar } from "./components/StatusBar";
 import { Toolbar } from "./components/Toolbar";
@@ -15,16 +15,37 @@ import {
 import { useArchiveStore } from "./store/useArchiveStore";
 import "./styles/app.css";
 
+/** 取归档文件名，作为树根与面包屑的第一段。 */
+function baseName(path: string | null): string {
+  if (path === null) {
+    return "";
+  }
+
+  const normalized = path.replace(/[\\/]+$/, "");
+  const index = Math.max(
+    normalized.lastIndexOf("/"),
+    normalized.lastIndexOf("\\"),
+  );
+
+  return index >= 0 ? normalized.slice(index + 1) : normalized;
+}
+
 export default function App() {
   const t = useT();
   const entries = useArchiveStore((state) => state.entries);
   const status = useArchiveStore((state) => state.status);
   const error = useArchiveStore((state) => state.error);
+  const archivePath = useArchiveStore((state) => state.archivePath);
+  const viewMode = useArchiveStore((state) => state.viewMode);
+  const currentDir = useArchiveStore((state) => state.currentDir);
   const openArchive = useArchiveStore((state) => state.openArchive);
   const extractTo = useArchiveStore((state) => state.extractTo);
+  const setViewMode = useArchiveStore((state) => state.setViewMode);
+  const setCurrentDir = useArchiveStore((state) => state.setCurrentDir);
 
   const hasArchive = status === "ready" || status === "extracting";
   const busy = status === "loading" || status === "extracting";
+  const archiveName = useMemo(() => baseName(archivePath), [archivePath]);
 
   // 拖入窗口的 .zip / .tar 直接打开；其他文件忽略。
   useEffect(() => {
@@ -88,12 +109,20 @@ export default function App() {
       <Toolbar
         canOpen={!busy}
         canExtract={hasArchive && entries.length > 0 && !busy}
+        viewMode={viewMode}
         onOpen={() => void handleOpen()}
         onExtract={() => void handleExtract()}
+        onViewModeChange={setViewMode}
       />
       <main className="zx-main">
         {hasArchive ? (
-          <FileTable entries={entries} />
+          <ArchiveView
+            entries={entries}
+            archiveName={archiveName}
+            viewMode={viewMode}
+            currentDir={currentDir}
+            onNavigate={setCurrentDir}
+          />
         ) : (
           <EmptyState
             busy={status === "loading"}

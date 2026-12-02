@@ -50,6 +50,8 @@ function resetStore(): void {
     format: null,
     progress: null,
     task: null,
+    viewMode: "tree",
+    currentDir: "",
   });
 }
 
@@ -57,6 +59,7 @@ beforeEach(() => {
   invokeMock.mockReset();
   listenMock.mockReset();
   listenMock.mockResolvedValue(vi.fn());
+  localStorage.clear();
   resetStore();
 });
 
@@ -95,6 +98,25 @@ describe("openArchive", () => {
     expect(state.entries).toEqual([]);
     expect(state.status).toBe("error");
     expect(consoleError).toHaveBeenCalled();
+  });
+
+  it("resets the current directory when a new archive is opened", async () => {
+    useArchiveStore.setState({ currentDir: "nested" });
+    invokeMock.mockResolvedValueOnce(LISTING);
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+
+    expect(useArchiveStore.getState().currentDir).toBe("");
+    expect(useArchiveStore.getState().viewMode).toBe("tree");
+  });
+});
+
+describe("view mode", () => {
+  it("persists changes to localStorage", () => {
+    useArchiveStore.getState().setViewMode("browser");
+
+    expect(useArchiveStore.getState().viewMode).toBe("browser");
+    expect(localStorage.getItem("zx.viewMode")).toBe("browser");
   });
 });
 

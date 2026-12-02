@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import i18n, { useT } from "../i18n";
+import type { ViewMode } from "../lib/viewMode";
 import { useTheme, type ThemeMode } from "../theme/ThemeProvider";
 
 interface ToolbarProps {
@@ -8,8 +9,11 @@ interface ToolbarProps {
   canOpen?: boolean;
   /** 已打开归档且没有任务在跑时才允许解压。 */
   canExtract?: boolean;
+  /** 当前目录视图模式。 */
+  viewMode?: ViewMode;
   onOpen?: () => void;
   onExtract?: () => void;
+  onViewModeChange?: (mode: ViewMode) => void;
 }
 
 function ArchiveMark() {
@@ -124,11 +128,55 @@ function MoonIcon() {
   );
 }
 
+function TreeIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M3 2.5v4.25h4.25V11" />
+      <path d="M10.75 6.75H8.5" />
+      <rect x="1.75" y="1.5" width="2.5" height="2.5" rx="0.5" />
+      <rect x="9.25" y="5.5" width="2.5" height="2.5" rx="0.5" />
+      <rect x="1.75" y="10.25" width="2.5" height="2.5" rx="0.5" />
+    </svg>
+  );
+}
+
+function ListIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.4"
+      strokeLinecap="round"
+      aria-hidden="true"
+    >
+      <path d="M5.5 3.5h9M5.5 8h9M5.5 12.5h9" />
+      <circle cx="2.4" cy="3.5" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="2.4" cy="8" r="0.9" fill="currentColor" stroke="none" />
+      <circle cx="2.4" cy="12.5" r="0.9" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function Toolbar({
   canOpen = true,
   canExtract = false,
+  viewMode = "tree",
   onOpen,
   onExtract,
+  onViewModeChange,
 }: ToolbarProps) {
   const t = useT();
   const { mode, setMode } = useTheme();
@@ -177,6 +225,35 @@ export function Toolbar({
       <div className="zx-toolbar__spacer" />
 
       <div className="zx-toolbar__controls">
+        <div
+          className="zx-segment"
+          role="group"
+          aria-label={t("view.label")}
+        >
+          {(
+            [
+              { mode: "tree", label: t("view.tree"), icon: <TreeIcon /> },
+              {
+                mode: "browser",
+                label: t("view.browser"),
+                icon: <ListIcon />,
+              },
+            ] as const
+          ).map((option) => (
+            <button
+              key={option.mode}
+              type="button"
+              className="zx-segment__btn"
+              aria-label={option.label}
+              aria-pressed={viewMode === option.mode}
+              title={option.label}
+              onClick={() => onViewModeChange?.(option.mode)}
+            >
+              {option.icon}
+            </button>
+          ))}
+        </div>
+
         <div
           className="zx-segment"
           role="group"

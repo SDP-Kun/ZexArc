@@ -44,6 +44,14 @@
     "languageZh": "中文",
     "languageEn": "English"
   },
+  "view": {
+    "label": "View",
+    "tree": "Tree",
+    "browser": "Browser",
+    "emptyDir": "This folder is empty",
+    "expand": "Expand {{name}}",
+    "collapse": "Collapse {{name}}"
+  },
   "errors": {
     "WrongPassword": "Wrong password",
     "Corrupt": "The archive is corrupted",
