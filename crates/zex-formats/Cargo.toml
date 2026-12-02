@@ -8,6 +8,7 @@ license.workspace = true
 [dependencies]
 zex-core.workspace = true
 zip.workspace = true
+tar.workspace = true
 time.workspace = true
 
 [dev-dependencies]
