@@ -209,21 +209,41 @@ pub async fn open_entry(
         eprintln!("zex-arch: failed to resolve cache dir: {error}");
         io_error_dto(None)
     })?;
-    let dest = unique_open_dir(&cache.join(OPEN_DIR));
+    let dest = create_unique_open_dir(&cache.join(OPEN_DIR)).map_err(|error| {
+        eprintln!("zex-arch: failed to create temp dir: {error}");
+        io_error_dto(None)
+    })?;
+    let task_dest = dest.clone();
 
     let extracted = tauri::async_runtime::spawn_blocking(move || {
-        extract_entry_to(Path::new(&archive), &entry, &dest)
+        extract_entry_to(
+            Path::new(&archive),
+            &entry,
+            &task_dest,
+            ConflictPolicy::Overwrite,
+        )
     })
     .await;
     let path = match extracted {
-        Ok(result) => result.map_err(ArchiveErrorDto::from)?,
+        Ok(Ok(path)) => path,
+        Ok(Err(error)) => {
+            let _ = fs::remove_dir(&dest);
+            return Err(ArchiveErrorDto::from(error));
+        }
         Err(error) => {
+            let _ = fs::remove_dir(&dest);
             eprintln!("zex-arch: open entry task failed: {error}");
             return Err(io_error_dto(None));
         }
     };
 
-    let resolved = resolve_openable(&path.display().to_string())?;
+    let resolved = match resolve_openable(&path.display().to_string()) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&dest);
+            return Err(error);
+        }
+    };
     open_existing_file(&resolved)
 }
 
@@ -243,7 +263,13 @@ pub async fn open_entry_in(
     }
 
     let extracted = tauri::async_runtime::spawn_blocking(move || {
-        extract_entry_to(Path::new(&archive), &entry, &dest_path)
+        // 目标已存在时改名，绝不覆盖用户目录中的现有文件。
+        extract_entry_to(
+            Path::new(&archive),
+            &entry,
+            &dest_path,
+            ConflictPolicy::Rename,
+        )
     })
     .await;
     let path = match extracted {
@@ -366,27 +392,48 @@ fn run_extract(
     )
 }
 
-/// 解压单条到 `dest`，返回预计的落盘路径。
+/// 解压单条到 `dest`，返回实际落盘路径。
+///
+/// `Rename` 策略下目标已存在时会改名为 `name (n).ext`；返回值必须取
+/// [`ExtractReport::renamed`] 中的真实文件名，不能假设还是原条目名。
 ///
 /// 复用 [`service::list`] 过滤清单与 [`zex_core::extract::extract`] 写入管线，
 /// 因此临时目录与常规解压共享同一套路径校验、限额与回滚逻辑。
-fn extract_entry_to(archive: &Path, entry: &str, dest: &Path) -> Result<PathBuf, ArchiveError> {
+fn extract_entry_to(
+    archive: &Path,
+    entry: &str,
+    dest: &Path,
+    conflict: ConflictPolicy,
+) -> Result<PathBuf, ArchiveError> {
     let arc_path = ArcPath::parse(entry)
         .map_err(|_| ArchiveError::new(ErrorKind::UnsafePath, "unsafe entry path"))?;
     let selection = [entry.to_owned()];
     let listing = service::list(archive)?;
     let entries = filter_entries(listing.entries, Some(&selection))?;
 
-    extract_entries(
+    let report = extract_entries(
         archive,
         entries,
         dest,
-        ConflictPolicy::Overwrite,
+        conflict,
         &zex_core::progress::NoopProgress,
         &CancelToken::new(),
     )?;
 
-    Ok(arc_path.to_native(dest))
+    let planned = arc_path.to_native(dest);
+    let renamed = report
+        .renamed
+        .iter()
+        .find(|(path, _)| path == arc_path.as_str())
+        .map(|(_, name)| name);
+
+    Ok(match renamed {
+        Some(name) => planned
+            .parent()
+            .map(|parent| parent.join(name))
+            .unwrap_or_else(|| PathBuf::from(name)),
+        None => planned,
+    })
 }
 
 /// 打开归档读取器并跑一次解压；全量与单条解压共用。
@@ -418,14 +465,26 @@ const OPEN_DIR_MAX_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// 临时打开目录的进程内计数器，避免同一纳秒内的两次调用重名。
 static OPEN_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// 生成 `<base>/<时间戳>-<pid>-<计数器>`；不创建目录。
-fn unique_open_dir(base: &Path) -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or(0);
-    let counter = OPEN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
-    base.join(format!("{nanos}-{}-{counter}", std::process::id()))
+/// 以独占方式创建 `<base>/<时间戳>-<pid>-<计数器>`。
+///
+/// 先确保 `base` 存在，再对候选目录使用 `create_dir`；若极少数情况下
+/// 重名（`AlreadyExists`）则换下一个计数器，绝不复用已有目录。
+fn create_unique_open_dir(base: &Path) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(base)?;
+
+    loop {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or(0);
+        let counter = OPEN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = base.join(format!("{nanos}-{}-{counter}", std::process::id()));
+        match fs::create_dir(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// 尽力删除超过 `max_age` 的临时打开目录；文件占用等错误直接忽略。
@@ -778,19 +837,25 @@ mod tests {
     }
 
     #[test]
-    fn unique_open_dirs_do_not_collide() {
+    fn unique_open_dirs_are_created_exclusively_and_do_not_collide() {
         let root = tempfile::tempdir().unwrap();
+        let base = root.path().join("open");
+        let mut dirs = Vec::new();
 
-        let first = unique_open_dir(root.path());
-        let second = unique_open_dir(root.path());
+        for _ in 0..32 {
+            let dir = create_unique_open_dir(&base).unwrap();
+            assert!(dir.is_dir());
+            dirs.push(dir);
+        }
 
-        assert_ne!(first, second);
-        assert_eq!(first.parent(), Some(root.path()));
-        assert_eq!(second.parent(), Some(root.path()));
-        assert!(first
+        dirs.sort();
+        dirs.dedup();
+        assert_eq!(dirs.len(), 32);
+        assert!(dirs.iter().all(|dir| dir.parent() == Some(base.as_path())));
+        assert!(dirs.iter().all(|dir| dir
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.contains('-')));
+            .is_some_and(|name| name.contains('-'))));
     }
 
     #[test]
@@ -823,9 +888,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("sample.zip");
         write_two_file_zip(&archive);
-        let dest = unique_open_dir(&root.path().join("open"));
+        let dest = create_unique_open_dir(&root.path().join("open")).unwrap();
 
-        let extracted = extract_entry_to(&archive, "wanted.txt", &dest).unwrap();
+        let extracted =
+            extract_entry_to(&archive, "wanted.txt", &dest, ConflictPolicy::Overwrite).unwrap();
 
         assert_eq!(extracted, dest.join("wanted.txt"));
         assert_eq!(fs::read_to_string(&extracted).unwrap(), "wanted");
@@ -833,13 +899,32 @@ mod tests {
     }
 
     #[test]
+    fn extract_entry_renames_instead_of_overwriting_an_existing_file() {
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("sample.zip");
+        write_two_file_zip(&archive);
+        let dest = root.path().join("chosen");
+        fs::create_dir(&dest).unwrap();
+        let existing = dest.join("wanted.txt");
+        fs::write(&existing, b"original").unwrap();
+
+        let extracted =
+            extract_entry_to(&archive, "wanted.txt", &dest, ConflictPolicy::Rename).unwrap();
+
+        assert_ne!(extracted, existing);
+        assert_eq!(fs::read_to_string(&extracted).unwrap(), "wanted");
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "original");
+    }
+
+    #[test]
     fn extract_entry_rejects_unsafe_archive_paths() {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("sample.zip");
         write_two_file_zip(&archive);
-        let dest = unique_open_dir(&root.path().join("open"));
+        let dest = create_unique_open_dir(&root.path().join("open")).unwrap();
 
-        let error = extract_entry_to(&archive, "../escape.txt", &dest).unwrap_err();
+        let error = extract_entry_to(&archive, "../escape.txt", &dest, ConflictPolicy::Overwrite)
+            .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::UnsafePath);
         assert!(!root.path().join("escape.txt").exists());
@@ -886,11 +971,9 @@ mod tests {
 
     #[test]
     fn open_dirs_use_the_timestamp_counter_scheme() {
-        let name = unique_open_dir(Path::new("C:\\cache\\open"))
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let root = tempfile::tempdir().unwrap();
+        let dir = create_unique_open_dir(root.path()).unwrap();
+        let name = dir.file_name().unwrap().to_string_lossy().into_owned();
         let (stamp, rest) = name.split_once('-').unwrap();
 
         assert!(stamp.parse::<u128>().is_ok());
