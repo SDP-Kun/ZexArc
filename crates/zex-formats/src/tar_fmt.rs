@@ -85,7 +85,6 @@ impl TarReader {
                     .or_insert((entry.raw_file_position(), entry.size()));
             }
         }
-        drop(archive);
         self.index = index;
         self.index_built = true;
         Ok(())
@@ -133,7 +132,6 @@ impl ArchiveReader for TarReader {
                 encrypted: false,
             });
         }
-        drop(archive);
         self.index = index;
         self.index_built = true;
         Ok(entries)
