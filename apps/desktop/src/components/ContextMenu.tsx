@@ -6,6 +6,11 @@ import { fitMenuPosition } from "../lib/menu";
 export interface ContextMenuItem {
   label: string;
   onSelect: () => void;
+  /**
+   * 单选菜单项的选中状态；设置后渲染为 `menuitemradio`，
+   * 不设置时保持普通 `menuitem`（右键动作菜单不变）。
+   */
+  checked?: boolean;
 }
 
 interface ContextMenuProps {
@@ -15,6 +20,8 @@ interface ContextMenuProps {
   items: ContextMenuItem[];
   /** 菜单的无障碍名称。 */
   ariaLabel: string;
+  /** 菜单底部的提示行（如编码覆盖的适用范围说明）；缺省不渲染。 */
+  hint?: string;
   onClose: () => void;
 }
 
@@ -32,6 +39,7 @@ export function ContextMenu({
   y,
   items,
   ariaLabel,
+  hint,
   onClose,
 }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
@@ -99,12 +107,14 @@ export function ContextMenu({
           key={item.label}
           type="button"
           className="zx-menu__item"
-          role="menuitem"
+          role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+          {...(item.checked === undefined ? {} : { "aria-checked": item.checked })}
           onClick={item.onSelect}
         >
           {item.label}
         </button>
       ))}
+      {hint !== undefined && <p className="zx-menu__hint">{hint}</p>}
     </div>
   );
 }

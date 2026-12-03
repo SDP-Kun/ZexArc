@@ -22,6 +22,7 @@ import {
   toArchiveErrorDto,
 } from "./lib/commands";
 import { passwordRetryKind, type PasswordRetryKind } from "./lib/errors";
+import { encodingSlug } from "./lib/encoding";
 import { isExecutableEntryPath } from "./lib/openEntry";
 import { extractionSelection } from "./lib/tree";
 import type { ArchiveErrorDto, Entry } from "./lib/types";
@@ -55,14 +56,22 @@ interface EntryPasswordPrompt {
 
 /**
  * 调用 `open_entry`；未提供密码时不携带该参数（省略即未提供），
- * `undefined` 不混入命令调用的参数列表。
+ * `undefined` 不混入命令调用的参数列表。`encoding` 是文件名编码覆盖 slug，
+ * `"auto"` 与缺省等价：Auto 保持原有调用形状，覆盖时才带上它，
+ * 让条目查找与列表用同一套解码结果。
  */
 function openEntryWith(
   archive: string,
   entryPath: string,
   allowExecute: boolean,
   password?: string,
+  encoding?: string,
 ): Promise<void> {
+  if (encoding !== undefined && encoding !== "auto") {
+    return password === undefined
+      ? openEntry(archive, entryPath, allowExecute, undefined, encoding)
+      : openEntry(archive, entryPath, allowExecute, password, encoding);
+  }
   return password === undefined
     ? openEntry(archive, entryPath, allowExecute)
     : openEntry(archive, entryPath, allowExecute, password);
@@ -70,14 +79,20 @@ function openEntryWith(
 
 /**
  * 调用 `open_entry_in`；未提供密码时不携带该参数（省略即未提供），
- * `undefined` 不混入命令调用的参数列表。
+ * `undefined` 不混入命令调用的参数列表。`encoding` 语义同 [`openEntryWith`]。
  */
 function openEntryInWith(
   archive: string,
   entryPath: string,
   dest: string,
   password?: string,
+  encoding?: string,
 ): Promise<string> {
+  if (encoding !== undefined && encoding !== "auto") {
+    return password === undefined
+      ? openEntryIn(archive, entryPath, dest, undefined, encoding)
+      : openEntryIn(archive, entryPath, dest, password, encoding);
+  }
   return password === undefined
     ? openEntryIn(archive, entryPath, dest)
     : openEntryIn(archive, entryPath, dest, password);
@@ -92,6 +107,7 @@ export default function App() {
   const failedOpenPath = useArchiveStore((state) => state.failedOpenPath);
   const viewMode = useArchiveStore((state) => state.viewMode);
   const currentDir = useArchiveStore((state) => state.currentDir);
+  const encodingHint = useArchiveStore((state) => state.encodingHint);
   const openArchive = useArchiveStore((state) => state.openArchive);
   const extractTo = useArchiveStore((state) => state.extractTo);
   const extractSelected = useArchiveStore((state) => state.extractSelected);
@@ -231,6 +247,7 @@ export default function App() {
         pendingExecutable.entry.path,
         true,
         password,
+        encodingSlug(encodingHint),
       );
       setPendingExecutable(null);
       setEntryPasswordPrompt(null);
@@ -313,6 +330,7 @@ export default function App() {
         pendingExecutable.entry.path,
         dest,
         password,
+        encodingSlug(encodingHint),
       );
       await openPath(path);
       setPendingExecutable(null);
@@ -384,7 +402,7 @@ export default function App() {
       current === null ? null : { ...current, busy: true },
     );
     try {
-      await openEntryWith(archivePath, entry.path, false, password);
+      await openEntryWith(archivePath, entry.path, false, password, encodingSlug(encodingHint));
       setOpenError(null);
       setEntryPasswordPrompt(null);
     } catch (openError) {
@@ -484,7 +502,9 @@ export default function App() {
           }
           busy={status === "loading"}
           onSubmit={(password) => {
-            void openArchive(failedOpenPath, password);
+            // 带上当前编码覆盖重试：切换编码后重开头加密归档时，
+            // 用户输入的密码不能把覆盖丢回设置默认值。
+            void openArchive(failedOpenPath, password, encodingHint);
           }}
           onCancel={dismissPasswordPrompt}
         />

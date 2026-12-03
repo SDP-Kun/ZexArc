@@ -29,6 +29,7 @@ describe("readSettings", () => {
       defaultViewMode: "tree",
       conflict: "overwrite",
       openFolderAfterExtract: true,
+      defaultEncoding: "auto",
     });
   });
 
@@ -42,6 +43,7 @@ describe("readSettings", () => {
         defaultViewMode: "browser",
         conflict: "skip",
         openFolderAfterExtract: false,
+        defaultEncoding: "gbk",
       }),
     );
 
@@ -52,6 +54,7 @@ describe("readSettings", () => {
       defaultViewMode: "browser",
       conflict: "skip",
       openFolderAfterExtract: false,
+      defaultEncoding: "gbk",
     });
   });
 
@@ -75,6 +78,7 @@ describe("readSettings", () => {
       defaultViewMode: "tree",
       conflict: "overwrite",
       openFolderAfterExtract: true,
+      defaultEncoding: "auto",
     });
   });
 
@@ -127,6 +131,7 @@ describe("readSettings", () => {
       defaultViewMode: "tree",
       conflict: "overwrite",
       openFolderAfterExtract: true,
+      defaultEncoding: "auto",
     });
   });
 });
@@ -140,6 +145,7 @@ describe("writeSettings", () => {
       defaultViewMode: "browser",
       conflict: "skip",
       openFolderAfterExtract: false,
+      defaultEncoding: "big5",
     });
 
     expect(storedSettings()).toEqual({
@@ -149,6 +155,7 @@ describe("writeSettings", () => {
       defaultViewMode: "browser",
       conflict: "skip",
       openFolderAfterExtract: false,
+      defaultEncoding: "big5",
     });
   });
 
@@ -165,7 +172,63 @@ describe("writeSettings", () => {
         defaultViewMode: "tree",
         conflict: "overwrite",
         openFolderAfterExtract: true,
+        defaultEncoding: "auto",
       }),
     ).not.toThrow();
+  });
+});
+
+describe("defaultEncoding", () => {
+  it("defaults to auto when nothing is stored", () => {
+    expect(readSettings().defaultEncoding).toBe("auto");
+  });
+
+  it("reads a missing key in an older settings file as auto", () => {
+    // schema_version 仍是 1：旧客户端写的完整对象没有 defaultEncoding。
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        theme: "dark",
+        language: "zh-CN",
+        defaultViewMode: "browser",
+        conflict: "skip",
+        openFolderAfterExtract: false,
+      }),
+    );
+
+    expect(readSettings().defaultEncoding).toBe("auto");
+  });
+
+  it("falls back to auto for an unknown encoding value", () => {
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        theme: "system",
+        language: "en",
+        defaultViewMode: "tree",
+        conflict: "overwrite",
+        openFolderAfterExtract: true,
+        defaultEncoding: "koi8-r",
+      }),
+    );
+
+    expect(readSettings().defaultEncoding).toBe("auto");
+  });
+
+  it("persists a chosen encoding and reads it back", () => {
+    writeSettings({
+      schemaVersion: 1,
+      theme: "system",
+      language: "en",
+      defaultViewMode: "tree",
+      conflict: "overwrite",
+      openFolderAfterExtract: true,
+      defaultEncoding: "gbk",
+    });
+
+    expect(readSettings().defaultEncoding).toBe("gbk");
+    expect(storedSettings()).toMatchObject({ defaultEncoding: "gbk" });
   });
 });

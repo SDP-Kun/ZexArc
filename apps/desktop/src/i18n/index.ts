@@ -20,6 +20,7 @@ export const NAMESPACES = [
   "password",
   "titlebar",
   "errors",
+  "encoding",
 ] as const;
 
 const FALLBACK_LANGUAGE: SupportedLanguage = "en";

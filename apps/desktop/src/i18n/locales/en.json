@@ -56,10 +56,23 @@
     "conflictSkip": "Skip",
     "openFolderAfterExtract": "Open the destination folder after extracting",
     "openFolderAfterExtractHint": "Applies to the next extraction.",
+    "defaultEncoding": "Default filename encoding",
+    "defaultEncodingHint": "Applies to archives you open from now on.",
     "version": "Version",
     "license": "License",
     "project": "Project",
     "projectLink": "View on GitHub"
+  },
+  "encoding": {
+    "label": "Filename encoding",
+    "current": "Encoding: {{name}}",
+    "auto": "Auto",
+    "utf8": "UTF-8",
+    "gbk": "GBK",
+    "big5": "Big5",
+    "shiftJis": "Shift-JIS",
+    "cp437": "CP437",
+    "hint": "In ZIP, TAR and RAR the raw name bytes are re-decoded, so garbled names really are repaired. 7z and compressed streams only get a best guess: names may look right yet be wrong, or get damaged — check the list and try another encoding."
   },
   "view": {
     "label": "View",

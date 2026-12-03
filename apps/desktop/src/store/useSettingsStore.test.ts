@@ -42,6 +42,13 @@ describe("useSettingsStore", () => {
     expect(stored().openFolderAfterExtract).toBe(false);
   });
 
+  it("persists default-encoding changes", () => {
+    useSettingsStore.getState().setDefaultEncoding("shift_jis");
+
+    expect(useSettingsStore.getState().defaultEncoding).toBe("shift_jis");
+    expect(stored().defaultEncoding).toBe("shift_jis");
+  });
+
   it("changes the i18n language, document lang and persists it", async () => {
     useSettingsStore.getState().setLanguage("zh-CN");
 

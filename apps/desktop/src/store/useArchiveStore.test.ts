@@ -583,3 +583,119 @@ describe("passwords", () => {
     expect(consoleError).toHaveBeenCalled();
   });
 });
+
+describe("filename encoding", () => {
+  beforeEach(() => {
+    useArchiveStore.setState({ encoding: null, encodingHint: "auto" });
+  });
+
+  afterEach(() => {
+    useArchiveStore.setState({ encoding: null, encodingHint: "auto" });
+  });
+
+  it("opens a new archive with the configured default encoding", async () => {
+    useSettingsStore.getState().setDefaultEncoding("gbk");
+    invokeMock.mockResolvedValueOnce({ ...LISTING, encoding: "gbk" });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+
+    expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+      path: LISTING.path,
+      encoding: "gbk",
+    });
+    const state = useArchiveStore.getState();
+    expect(state.encoding).toBe("gbk");
+    expect(state.encodingHint).toBe("gbk");
+  });
+
+  it("sends no encoding key when auto is in effect", async () => {
+    invokeMock.mockResolvedValueOnce(LISTING);
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+
+    expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+      path: LISTING.path,
+    });
+    expect(invokeMock.mock.calls[0]?.[1]).not.toHaveProperty("encoding");
+  });
+
+  it("reopens the current archive when a new encoding is chosen", async () => {
+    invokeMock.mockResolvedValueOnce(LISTING);
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    invokeMock.mockClear();
+    invokeMock.mockResolvedValueOnce({ ...LISTING, encoding: "big5" });
+
+    await useArchiveStore.getState().reopenWithEncoding("big5");
+
+    expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+      path: LISTING.path,
+      encoding: "big5",
+    });
+    const state = useArchiveStore.getState();
+    expect(state.encodingHint).toBe("big5");
+    expect(state.encoding).toBe("big5");
+    expect(state.entries).toEqual([ENTRY]);
+    expect(state.status).toBe("ready");
+  });
+
+  it("keeps extraction on the same encoding override as the listing", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve({ ...LISTING, encoding: "gbk" });
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path, undefined, "gbk");
+    await useArchiveStore.getState().extractTo("D:\\output");
+
+    expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+      path: LISTING.path,
+      request: expect.objectContaining({
+        dest: "D:\\output",
+        encoding: "gbk",
+      }),
+    });
+  });
+
+  it("does not send an encoding key with auto extraction requests", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+
+    const extractCall = invokeMock.mock.calls.find(
+      ([command]) => command === "extract_archive",
+    );
+    const request = (extractCall?.[1] as { request: Record<string, unknown> })
+      .request;
+    expect(request).not.toHaveProperty("encoding");
+  });
+
+  it("reopens without an override when auto is chosen again", async () => {
+    invokeMock.mockResolvedValueOnce({ ...LISTING, encoding: "gbk" });
+    await useArchiveStore.getState().openArchive(LISTING.path, undefined, "gbk");
+    invokeMock.mockClear();
+    invokeMock.mockResolvedValueOnce(LISTING);
+
+    await useArchiveStore.getState().reopenWithEncoding("auto");
+
+    expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+      path: LISTING.path,
+    });
+    expect(useArchiveStore.getState().encodingHint).toBe("auto");
+    // Auto 时列表报告的是探测结果，控件不把它当成用户的选择。
+    expect(useArchiveStore.getState().encoding).toBe("utf-8");
+  });
+});

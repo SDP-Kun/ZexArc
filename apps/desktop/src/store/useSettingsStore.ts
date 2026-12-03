@@ -1,6 +1,7 @@
 import { create } from "zustand";
 
 import i18n from "../i18n";
+import type { EncodingSetting } from "../lib/encoding";
 import {
   readSettings,
   writeSettings,
@@ -24,6 +25,7 @@ export interface SettingsState extends Settings {
   setViewMode: (mode: ViewMode) => void;
   setConflict: (conflict: ConflictSetting) => void;
   setOpenFolderAfterExtract: (open: boolean) => void;
+  setDefaultEncoding: (encoding: EncodingSetting) => void;
 }
 
 /** 只把持久化字段写回存储，不序列化 setter。 */
@@ -35,6 +37,7 @@ function persist(state: SettingsState): void {
     defaultViewMode: state.defaultViewMode,
     conflict: state.conflict,
     openFolderAfterExtract: state.openFolderAfterExtract,
+    defaultEncoding: state.defaultEncoding,
   });
 }
 
@@ -71,6 +74,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
   setOpenFolderAfterExtract: (openFolderAfterExtract) => {
     set({ openFolderAfterExtract });
+    persist(get());
+  },
+  setDefaultEncoding: (defaultEncoding) => {
+    set({ defaultEncoding });
     persist(get());
   },
 }));

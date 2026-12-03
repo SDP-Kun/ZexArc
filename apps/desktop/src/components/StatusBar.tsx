@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 
+import { EncodingSwitcher } from "./EncodingSwitcher";
 import i18n, { useT } from "../i18n";
 import { formatBytes } from "../lib/format";
 import type { Entry } from "../lib/types";
@@ -34,30 +35,33 @@ export function StatusBar({ entries }: { entries: Entry[] }) {
   }, [entries]);
 
   return (
-    <footer className="zx-statusbar" role="status" aria-live="polite">
-      <span className="zx-statusbar__count">
-        {t("archive.entries", { count: entries.length })}
-      </span>
-      <span className="zx-statusbar__sep" aria-hidden="true">
-        ·
-      </span>
-      <span>
-        {t("archive.totalSize", {
-          size: formatBytes(totals.hasSize ? totals.size : null, locale),
-        })}
-      </span>
-      {totals.hasCompressed && (
-        <>
-          <span className="zx-statusbar__sep" aria-hidden="true">
-            ·
-          </span>
-          <span>
-            {t("archive.totalCompressed", {
-              size: formatBytes(totals.compressed, locale),
-            })}
-          </span>
-        </>
-      )}
+    <footer className="zx-statusbar">
+      <div className="zx-statusbar__info" role="status" aria-live="polite">
+        <span className="zx-statusbar__count">
+          {t("archive.entries", { count: entries.length })}
+        </span>
+        <span className="zx-statusbar__sep" aria-hidden="true">
+          ·
+        </span>
+        <span>
+          {t("archive.totalSize", {
+            size: formatBytes(totals.hasSize ? totals.size : null, locale),
+          })}
+        </span>
+        {totals.hasCompressed && (
+          <>
+            <span className="zx-statusbar__sep" aria-hidden="true">
+              ·
+            </span>
+            <span>
+              {t("archive.totalCompressed", {
+                size: formatBytes(totals.compressed, locale),
+              })}
+            </span>
+          </>
+        )}
+      </div>
+      <EncodingSwitcher />
     </footer>
   );
 }

@@ -68,6 +68,12 @@ export interface ExtractRequest {
    * 不进错误 `detail`。
    */
   password?: string;
+  /**
+   * 文件名编码覆盖 slug（`"utf-8"` / `"gbk"` / `"big5"` / `"shift-jis"` /
+   * `"cp437"`）；缺省表示自动探测。必须与列表使用同一覆盖，
+   * 否则「列表看着对、解压出来还是乱码」。
+   */
+  encoding?: string;
   /** 本次任务的前端生成 id；取消时后端据此匹配。 */
   task_id: number;
 }
@@ -162,14 +168,19 @@ async function invokeCommand<T>(
  *
  * `password` 用于解密头加密（7z `-mhe` / RAR `-hp`）归档；内容加密的归档
  * 不带密码也能列出条目。密码只在内存中随本次调用传递，缺省时不发送该键。
+ * `encoding` 是文件名编码覆盖 slug（`service::parse_encoding_slug` 的取值），
+ * `"auto"` 与缺省等价且不发送该键；[`ArchiveListing.encoding`] 报告实际
+ * 使用的编码。
  */
 export function listEntries(
   path: string,
   password?: string,
+  encoding?: string,
 ): Promise<ArchiveListing> {
   return invokeCommand<ArchiveListing>("list_entries", {
     path,
     ...(password ? { password } : {}),
+    ...(encoding !== undefined && encoding !== "auto" ? { encoding } : {}),
   });
 }
 
@@ -213,13 +224,16 @@ export async function openFolder(path: string): Promise<void> {
  *
  * `allowExecute` 只在用户于确认框中选择「运行」后为 true；非可执行条目
  * 传 false，后端仍会按权威扩展名列表复核。`password` 用于解密加密条目，
- * 只在内存中随本次调用传递。
+ * 只在内存中随本次调用传递。`encoding` 是文件名编码覆盖 slug，
+ * `"auto"` 与缺省等价且不发送该键（条目查找按解码后的路径匹配，
+ * 必须与列表使用同一覆盖）。
  */
 export async function openEntry(
   archive: string,
   entry: string,
   allowExecute: boolean,
   password?: string,
+  encoding?: string,
 ): Promise<void> {
   try {
     await invoke("open_entry", {
@@ -227,6 +241,7 @@ export async function openEntry(
       entry,
       allowExecute,
       ...(password ? { password } : {}),
+      ...(encoding !== undefined && encoding !== "auto" ? { encoding } : {}),
     });
   } catch (error) {
     throw toArchiveError(error);
@@ -237,12 +252,14 @@ export async function openEntry(
  * 解压单个条目到 `dest`，返回落盘路径；调用方随后可用 `openPath` 打开。
  *
  * `password` 用于解密加密条目，只在内存中随本次调用传递。
+ * `encoding` 语义同 [`openEntry`]。
  */
 export async function openEntryIn(
   archive: string,
   entry: string,
   dest: string,
   password?: string,
+  encoding?: string,
 ): Promise<string> {
   try {
     return await invoke<string>("open_entry_in", {
@@ -250,6 +267,7 @@ export async function openEntryIn(
       entry,
       dest,
       ...(password ? { password } : {}),
+      ...(encoding !== undefined && encoding !== "auto" ? { encoding } : {}),
     });
   } catch (error) {
     throw toArchiveError(error);

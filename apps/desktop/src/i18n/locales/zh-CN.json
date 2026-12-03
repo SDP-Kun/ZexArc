@@ -56,10 +56,23 @@
     "conflictSkip": "跳过",
     "openFolderAfterExtract": "解压后打开目标文件夹",
     "openFolderAfterExtractHint": "对下一次解压生效。",
+    "defaultEncoding": "默认文件名编码",
+    "defaultEncodingHint": "对之后打开的压缩包生效。",
     "version": "版本",
     "license": "开源许可",
     "project": "项目",
     "projectLink": "在 GitHub 上查看"
+  },
+  "encoding": {
+    "label": "文件名编码",
+    "current": "编码：{{name}}",
+    "auto": "自动",
+    "utf8": "UTF-8",
+    "gbk": "GBK",
+    "big5": "Big5",
+    "shiftJis": "Shift-JIS",
+    "cp437": "CP437",
+    "hint": "ZIP、TAR、RAR 会重新解码原始文件名字节，乱码能真正修复；7z 与压缩流只能启发式猜测，名字可能看似正确实则错误，也可能被改坏——请对照列表确认，不对就换一种编码再试。"
   },
   "view": {
     "label": "视图",

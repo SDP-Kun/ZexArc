@@ -720,6 +720,22 @@
   outline-offset: -2px;
 }
 
+.zx-menu__item[aria-checked="true"] {
+  background: var(--zx-accent-soft);
+  color: var(--zx-text);
+}
+
+.zx-menu__hint {
+  max-width: 280px;
+  margin: 4px 6px 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--zx-border);
+  color: var(--zx-text-2);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: normal;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zx-tree__twisty svg {
     transition: none;
@@ -1243,6 +1259,45 @@
 
 .zx-statusbar__sep {
   opacity: 0.55;
+}
+
+.zx-statusbar__info {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.zx-statusbar__encoding {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--zx-text-2);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.zx-statusbar__encoding:hover:not(:disabled) {
+  background: var(--zx-hover);
+  color: var(--zx-text);
+}
+
+.zx-statusbar__encoding:focus-visible {
+  outline: 2px solid var(--zx-accent);
+  outline-offset: -2px;
+}
+
+.zx-statusbar__encoding:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 /* ---------- 辅助 ---------- */

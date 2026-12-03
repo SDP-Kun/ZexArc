@@ -1,3 +1,5 @@
+import type { EncodingSetting } from "./encoding";
+import { ENCODING_SETTINGS } from "./encoding";
 import type { ViewMode } from "./viewMode";
 
 /** 主题设置：跟随系统、浅色、深色。 */
@@ -12,6 +14,8 @@ export type ConflictSetting = "overwrite" | "skip";
  *
  * 读取时永远返回完整对象：缺失、类型错误或存储损坏的字段回退到默认值，
  * 旧版本的 `zx.theme` / `zx.lang` / `zx.viewMode` 在首次读取时迁移。
+ * 新增字段不抬 `schemaVersion`：旧 schema 文件缺键按默认值读
+ * （`defaultEncoding` 缺失即 `"auto"`），与字段级回退同一套机制。
  */
 export interface Settings {
   schemaVersion: 1;
@@ -20,6 +24,8 @@ export interface Settings {
   defaultViewMode: ViewMode;
   conflict: ConflictSetting;
   openFolderAfterExtract: boolean;
+  /** 新开归档时的文件名编码默认值；`"auto"` 表示自动探测。 */
+  defaultEncoding: EncodingSetting;
 }
 
 export const SETTINGS_STORAGE_KEY = "zx.settings";
@@ -63,6 +69,7 @@ export function createDefaultSettings(): Settings {
     defaultViewMode: "tree",
     conflict: "overwrite",
     openFolderAfterExtract: true,
+    defaultEncoding: "auto",
   };
 }
 
@@ -93,6 +100,9 @@ function normalize(value: unknown): Settings | null {
       typeof value.openFolderAfterExtract === "boolean"
         ? value.openFolderAfterExtract
         : defaults.openFolderAfterExtract,
+    defaultEncoding: isOneOf(value.defaultEncoding, ENCODING_SETTINGS)
+      ? value.defaultEncoding
+      : defaults.defaultEncoding,
   };
 }
 

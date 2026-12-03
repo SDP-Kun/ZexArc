@@ -589,3 +589,61 @@ describe("password prompt for encrypted entries", () => {
     );
   });
 });
+
+describe("filename encoding override", () => {
+  afterEach(() => {
+    useArchiveStore.setState({ encoding: null, encodingHint: "auto" });
+  });
+
+  it("opens entries with the active encoding override", async () => {
+    act(() => {
+      useArchiveStore.setState({ encoding: "gbk", encodingHint: "gbk" });
+    });
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("readme.txt"));
+
+    await waitFor(() => {
+      expect(mocks.openEntry).toHaveBeenCalledWith(
+        ARCHIVE,
+        "readme.txt",
+        false,
+        undefined,
+        "gbk",
+      );
+    });
+  });
+
+  it("keeps the override on the archive password retry", async () => {
+    mocks.listEntries.mockResolvedValueOnce({
+      path: ARCHIVE,
+      format: "zip",
+      encoding: "gbk",
+      entries: [TEXT_FILE],
+    });
+    act(() => {
+      useArchiveStore.setState({
+        encoding: null,
+        encodingHint: "gbk",
+        status: "error",
+        error: { kind: "PasswordRequired", entry: null },
+        failedOpenPath: ARCHIVE,
+      });
+    });
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    await waitFor(() => {
+      expect(mocks.listEntries).toHaveBeenCalledWith(
+        ARCHIVE,
+        "hunter2",
+        "gbk",
+      );
+    });
+  });
+});

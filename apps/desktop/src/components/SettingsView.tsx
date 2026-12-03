@@ -1,6 +1,7 @@
 import packageJson from "../../package.json";
 import { useT } from "../i18n";
 import { openUrl } from "../lib/commands";
+import { ENCODING_OPTIONS, type EncodingSetting } from "../lib/encoding";
 import type { ConflictSetting, LanguageSetting, ThemeSetting } from "../lib/settings";
 import type { ViewMode } from "../lib/viewMode";
 import { useSettingsStore } from "../store/useSettingsStore";
@@ -37,11 +38,13 @@ function ChoiceGroup<T extends string>({
   value,
   options,
   onChange,
+  hint,
 }: {
   legend: string;
   value: T;
   options: readonly Choice<T>[];
   onChange: (value: T) => void;
+  hint?: string;
 }) {
   return (
     <div className="zx-settings__choice">
@@ -60,6 +63,7 @@ function ChoiceGroup<T extends string>({
           </button>
         ))}
       </div>
+      {hint !== undefined && <span className="zx-settings__hint">{hint}</span>}
     </div>
   );
 }
@@ -91,6 +95,11 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
     { value: "overwrite", label: t("settings.conflictOverwrite") },
     { value: "skip", label: t("settings.conflictSkip") },
   ];
+  const encodingOptions: readonly Choice<EncodingSetting>[] =
+    ENCODING_OPTIONS.map((option) => ({
+      value: option.value,
+      label: t(option.labelKey),
+    }));
 
   return (
     <section className="zx-settings" aria-labelledby="zx-settings-title">
@@ -128,6 +137,13 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
             value={settings.defaultViewMode}
             options={viewOptions}
             onChange={settings.setViewMode}
+          />
+          <ChoiceGroup
+            legend={t("settings.defaultEncoding")}
+            value={settings.defaultEncoding}
+            options={encodingOptions}
+            onChange={settings.setDefaultEncoding}
+            hint={t("settings.defaultEncodingHint")}
           />
         </section>
 

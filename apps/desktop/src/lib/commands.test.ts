@@ -7,6 +7,7 @@ import {
   firstSupportedArchivePath,
   isSupportedArchivePath,
   listEntries,
+  openEntry,
   pickArchive,
   toArchiveErrorDto,
 } from "./commands";
@@ -169,4 +170,53 @@ it("forwards the password inside the extract request", async () => {
     path: "C:\\a\\secret.zip",
     request: { dest: "D:\\out", task_id: 7, password: "hunter2" },
   });
+});
+
+it("forwards the filename encoding override to list_entries", async () => {
+  invokeMock.mockResolvedValueOnce(LISTING);
+
+  await listEntries("C:\\a\\secret.7z", undefined, "gbk");
+
+  expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+    path: "C:\\a\\secret.7z",
+    encoding: "gbk",
+  });
+});
+
+it("does not send an encoding key when the override is auto", async () => {
+  invokeMock.mockResolvedValueOnce(LISTING);
+
+  await listEntries("C:\\a\\secret.7z", undefined, "auto");
+
+  expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+    path: "C:\\a\\secret.7z",
+  });
+  expect(invokeMock.mock.calls[0]?.[1]).not.toHaveProperty("encoding");
+});
+
+it("forwards the filename encoding override to open_entry", async () => {
+  invokeMock.mockResolvedValueOnce(undefined);
+
+  await openEntry("C:\\a\\secret.zip", "readme.txt", false, "hunter2", "gbk");
+
+  expect(invokeMock).toHaveBeenCalledWith("open_entry", {
+    archive: "C:\\a\\secret.zip",
+    entry: "readme.txt",
+    allowExecute: false,
+    password: "hunter2",
+    encoding: "gbk",
+  });
+});
+
+it("does not send an encoding key to open_entry when the override is auto", async () => {
+  invokeMock.mockResolvedValueOnce(undefined);
+
+  await openEntry("C:\\a\\secret.zip", "readme.txt", false);
+
+  expect(invokeMock).toHaveBeenCalledWith("open_entry", {
+    archive: "C:\\a\\secret.zip",
+    entry: "readme.txt",
+    allowExecute: false,
+  });
+  expect(invokeMock.mock.calls[0]?.[1]).not.toHaveProperty("encoding");
 });

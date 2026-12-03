@@ -8,6 +8,7 @@ import {
   openFolder,
   toArchiveErrorDto,
 } from "../lib/commands";
+import { encodingSlug, type EncodingSetting } from "../lib/encoding";
 import { passwordRetryKind } from "../lib/errors";
 import type { ArchiveErrorDto, Entry } from "../lib/types";
 import { readViewMode, type ViewMode } from "../lib/viewMode";
@@ -63,6 +64,17 @@ export interface ArchiveState {
   failedOpenPath: string | null;
   /** 归档格式：`"zip"`、`"tar"`、`"7z"`、`"rar"` 或压缩容器标识。 */
   format: string | null;
+  /**
+   * `ArchiveListing.encoding` 的回读：实际使用的文件名编码 slug
+   * （`"utf-8"` / `"gbk"` / …）；未打开归档时为 null。覆盖生效时即覆盖值，
+   * Auto 时是自动探测结果。
+   */
+  encoding: string | null;
+  /**
+   * 当前归档的文件名编码覆盖；`"auto"` 表示自动探测。列表、解压与
+   * 条目打开都用它，保证「列表看着对、解压也是对的」。
+   */
+  encodingHint: EncodingSetting;
   /** 最近一次进度事件；空闲时为 null。 */
   progress: ArchiveProgress | null;
   /** 当前解压任务；没有任务时为 null。 */
@@ -71,8 +83,21 @@ export interface ArchiveState {
   viewMode: ViewMode;
   /** 当前目录；`''` 表示根，两种视图共享。 */
   currentDir: string;
-  /** 打开归档并填充条目；`password` 用于解密头加密归档。 */
-  openArchive: (path: string, password?: string) => Promise<void>;
+  /**
+   * 打开归档并填充条目；`password` 用于解密头加密归档。`encoding` 缺省时
+   * 用设置里的 `defaultEncoding`（新开归档），重开同一归档时由调用方
+   * 显式传入当前覆盖。
+   */
+  openArchive: (
+    path: string,
+    password?: string,
+    encoding?: EncodingSetting,
+  ) => Promise<void>;
+  /**
+   * 用新的文件名编码覆盖重新打开当前归档并刷新列表。编码在 `open` 时
+   * 锁死，没有热切换；必须整包重开。无归档或任务在跑时不做任何事。
+   */
+  reopenWithEncoding: (encoding: EncodingSetting) => Promise<void>;
   /** 解压当前归档到 `dest`。 */
   extractTo: (dest: string) => Promise<void>;
   /** 只解压 `paths` 指定的条目到 `dest`。 */
@@ -199,6 +224,10 @@ async function runExtract(
       task_id: run,
       ...(entries === null ? {} : { entries }),
       ...(password ? { password } : {}),
+      // 列表与解压必须用同一覆盖；Auto 不发键，保持旧行为。
+      ...(encodingSlug(get().encodingHint) !== "auto"
+        ? { encoding: encodingSlug(get().encodingHint) }
+        : {}),
     });
     if (run !== extractRun) {
       return;
@@ -291,15 +320,21 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
   archivePath: null,
   failedOpenPath: null,
   format: null,
+  encoding: null,
+  encodingHint: "auto",
   progress: null,
   task: null,
   viewMode: readViewMode(),
   currentDir: "",
 
-  openArchive: async (path, password) => {
+  openArchive: async (path, password, encoding) => {
     if (get().status === "extracting" || get().status === "cancelling") {
       return;
     }
+
+    // 新开归档用设置默认值；重开同一归档由调用方显式传当前覆盖。
+    const hint = encoding ?? useSettingsStore.getState().defaultEncoding;
+    const slug = encodingSlug(hint);
 
     const run = ++openRun;
     // 换了别的归档，旧的密码重试提示立即失效；重试同一路径时保留，
@@ -309,6 +344,8 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     set({
       entries: [],
       format: null,
+      encoding: null,
+      encodingHint: hint,
       archivePath: null,
       failedOpenPath: keepPrompt ? path : null,
       status: "loading",
@@ -319,13 +356,19 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     });
 
     try {
-      const listing = await listEntries(path, password);
+      // Auto 保持两参调用形状（命令层不发 encoding 键），行为与旧版一致。
+      const listing =
+        slug === "auto"
+          ? await listEntries(path, password)
+          : await listEntries(path, password, slug);
       if (run !== openRun) {
         return;
       }
       set({
         entries: listing.entries,
         format: listing.format,
+        encoding: listing.encoding,
+        encodingHint: hint,
         archivePath: listing.path || path,
         failedOpenPath: null,
         status: "ready",
@@ -343,6 +386,8 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
       set({
         entries: [],
         format: null,
+        encoding: null,
+        encodingHint: hint,
         archivePath: null,
         failedOpenPath: retryable ? path : null,
         status: "error",
@@ -351,6 +396,14 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
         task: null,
       });
     }
+  },
+
+  reopenWithEncoding: async (encoding) => {
+    const path = get().archivePath;
+    if (path === null || get().status !== "ready") {
+      return;
+    }
+    await get().openArchive(path, undefined, encoding);
   },
 
   extractTo: (dest) => startExtract(set, get, dest, null, undefined),
