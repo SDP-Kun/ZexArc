@@ -51,3 +51,20 @@ it("shows the wrong-password hint for a failed attempt", () => {
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Wrong password");
   expect(within(dialog).getByLabelText("Password")).toBeInTheDocument();
 });
+
+it("traps Tab focus inside the dialog", () => {
+  render(<PasswordDialog onSubmit={vi.fn()} onCancel={vi.fn()} />);
+
+  const dialog = screen.getByRole("dialog");
+  const input = within(dialog).getByLabelText("Password");
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  expect(input).toHaveFocus();
+
+  // Shift+Tab 从第一个元素循环到最后一个。
+  fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+  expect(cancel).toHaveFocus();
+
+  // Tab 从最后一个元素循环回第一个。
+  fireEvent.keyDown(cancel, { key: "Tab" });
+  expect(input).toHaveFocus();
+});

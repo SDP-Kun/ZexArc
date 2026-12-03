@@ -129,4 +129,28 @@ describe("OpenExecutableDialog", () => {
       "File read or write failed",
     );
   });
+
+  it("keeps Tab focus inside the dialog", () => {
+    render(
+      <OpenExecutableDialog
+        archiveName="sample.zip"
+        entryPath="setup.exe"
+        onRunInTemp={() => undefined}
+        onRunInFolder={() => undefined}
+        onCancel={() => undefined}
+      />,
+    );
+
+    // Cancel 保持 autoFocus 焦点：焦点陷阱不抢容器内已有的焦点。
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    expect(cancel).toHaveFocus();
+
+    // Tab 从最后一个元素循环回第一个。
+    fireEvent.keyDown(cancel, { key: "Tab" });
+    expect(
+      screen.getByRole("button", {
+        name: "Extract to a temporary folder and run",
+      }),
+    ).toHaveFocus();
+  });
 });

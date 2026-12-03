@@ -1,5 +1,6 @@
 import { useT } from "../i18n";
 import type { ArchiveErrorDto } from "../lib/types";
+import { useFocusTrap } from "./useFocusTrap";
 
 interface OpenExecutableDialogProps {
   /** 打开该条目的归档文件名，用于把确认绑定到具体归档。 */
@@ -31,10 +32,12 @@ export function OpenExecutableDialog({
   onCancel,
 }: OpenExecutableDialogProps) {
   const t = useT();
+  const containerRef = useFocusTrap();
 
   return (
     <div className="zx-modal" role="presentation">
       <section
+        ref={containerRef}
         className="zx-dialog zx-dialog--wide"
         role="dialog"
         aria-modal="true"

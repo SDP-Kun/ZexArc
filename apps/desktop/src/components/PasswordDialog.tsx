@@ -1,5 +1,6 @@
 import { useT } from "../i18n";
 import { PasswordPrompt } from "./PasswordPrompt";
+import { useFocusTrap } from "./useFocusTrap";
 
 export interface PasswordDialogProps {
   /** 归档文件名，仅用于展示。 */
@@ -26,10 +27,12 @@ export function PasswordDialog({
   onCancel,
 }: PasswordDialogProps) {
   const t = useT();
+  const containerRef = useFocusTrap();
 
   return (
     <div className="zx-modal" role="presentation">
       <section
+        ref={containerRef}
         className="zx-dialog"
         role="dialog"
         aria-modal="true"
