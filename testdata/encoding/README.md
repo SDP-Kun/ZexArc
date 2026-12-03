@@ -34,6 +34,9 @@ WinRAR 7.30 无法生成 RAR4 归档（不接受 `-ma4`，见 `rar_fmt.rs` 的
 （WinRAR 7.30 生成的 RAR5）逐字节改写而来：把 `中文名.txt` 的名称字节替换
 为等长的 GBK `会议记录.docx`（各 13 字节），并重算所在块的头部 CRC32。
 RAR5 里这类非 UTF-8 名称字节走 `decode_entry_name` 的同一条解码路径
-（与 RAR4 旧式单字节名称完全相同），因此覆盖语义与真实 RAR4 乱码包一致。
+（与 RAR4 旧式单字节名称完全相同），因此覆盖语义与真实 RAR4 乱码包一致
+（推断自共享的解码路径，未经 RAR4 二进制验证）。
+仓库没有任何二进制级的 RAR4 夹具（WinRAR 5.0+ 已无法创建 RAR4），该路径
+仅有 `rar_fmt.rs` 里 `decodes_legacy_rar4_gbk_name_bytes` 的单元级覆盖。
 
 The fixtures are data only; the project does not ship or invoke WinRAR.

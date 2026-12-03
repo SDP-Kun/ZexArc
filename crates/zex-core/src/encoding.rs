@@ -49,8 +49,9 @@ impl EncodingHint {
 
     /// 对「已经解码成 Unicode」的名称应用覆盖，返回重解读后的名称。
     ///
-    /// 语义见 [`redecode_name`]；[`EncodingHint::Auto`] 原样返回（名称本身
-    /// 就是自动解码的结果）。
+    /// 语义与影响范围见 [`redecode_name`]：只修复「单字节代码页逐码位
+    /// 提升」的乱码，正常的 Latin-1 名会被重解读、受损。
+    /// [`EncodingHint::Auto`] 原样返回（名称本身就是自动解码的结果）。
     pub fn redecode(&self, name: &str) -> String {
         match self {
             Self::Auto => name.to_owned(),
@@ -62,11 +63,24 @@ impl EncodingHint {
 /// 对「已经解码成 Unicode」的名称按指定编码重解读，返回解码后的名称。
 ///
 /// 7z 名称以 UTF-16 存储、单文件压缩流的条目名来自宿主文件系统，两者都
-/// 没有可直接解码的原始字节。当成型于单字节代码页的名称被逐字节提升为
-/// 码位（常见乱码形态，如 GBK 字节按 Latin-1 显示）时，码位全部
-/// `<= U+00FF` 的名称可以还原出原始字节，再按 `encoding` 重新解码；含超出
-/// `U+00FF` 码位的名称无法还原字节，原样返回。[`Encoding::Utf8`] 也原样
-/// 返回（名称本身就是该编码的解码结果）。
+/// 没有可直接解码的原始字节。本函数**只修复一种乱码形态**：成型于单字节
+/// 代码页的名称被逐字节提升为码位（如 GBK 字节按 Latin-1 显示），且码位
+/// 全部 `<= U+00FF`——此时可以还原出原始字节，再按 `encoding` 重新解码。
+/// [`Encoding::Utf8`] 原样返回（名称本身就是该编码的解码结果）；本函数
+/// 无法校验结果对不对，用户只能换编码重试。
+///
+/// # 影响范围（务必知晓）
+///
+/// - **正常 Latin-1 名会被重解读、受损**：正确存储的 `caf\u{00E9}.docx`
+///   在 [`Encoding::Gbk`] 覆盖下变成 `caf\u{FFFD}.docx`（`0xE9` 是孤立的
+///   GBK 前导字节，有损解码出 `U+FFFD`）。只有纯 ASCII 名不受影响；
+///   Latin-1 区间的重音字符会被静默破坏。
+/// - **其他乱码形态会得到貌似合理但错误的名字**：「双重编码 UTF-8」的
+///   乱码（`ä¼½è®®.docx`）同样落在 `<= U+00FF` 区间，按
+///   [`Encoding::Gbk`] 解出会是**看起来像中文、实际错误**的字符；而
+///   [`Encoding::Utf8`] 覆盖对这种形态恒等，重解读没有修复路径。
+/// - 含超出 `U+00FF` 码位的名称无法还原字节，原样返回（这条才是真正
+///   「不动」的分支，例如含 CJK 的名称）。
 pub fn redecode_name(name: &str, encoding: Encoding) -> String {
     if encoding == Encoding::Utf8 {
         return name.to_owned();
@@ -337,6 +351,23 @@ mod tests {
         assert_eq!(
             EncodingHint::Fixed(Encoding::Utf8).redecode(&mojibake),
             mojibake
+        );
+    }
+
+    /// 钉住文档声明的局限：正常的 Latin-1 名也会被重解读、受损。
+    ///
+    /// `caf\u{00E9}.docx` 是正确存储的名称，但 `é` 的字节 `0xE9` 在 GBK 里
+    /// 是孤立的前导字节，有损解码成 `U+FFFD`；纯 ASCII 名不受影响。这是
+    /// [`redecode_name`] 影响范围的一部分（见其文档），不是修复失败。
+    #[test]
+    fn redecode_reinterprets_plain_latin1_names_a_documented_limitation() {
+        assert_eq!(
+            EncodingHint::Fixed(Encoding::Gbk).redecode("caf\u{00E9}.docx"),
+            "caf\u{FFFD}.docx"
+        );
+        assert_eq!(
+            EncodingHint::Fixed(Encoding::Gbk).redecode("cafe.docx"),
+            "cafe.docx"
         );
     }
 }
