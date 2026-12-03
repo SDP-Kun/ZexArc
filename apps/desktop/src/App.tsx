@@ -21,6 +21,7 @@ import {
   pickDirectory,
   toArchiveErrorDto,
 } from "./lib/commands";
+import { passwordRetryKind, type PasswordRetryKind } from "./lib/errors";
 import { isExecutableEntryPath } from "./lib/openEntry";
 import { extractionSelection } from "./lib/tree";
 import type { ArchiveErrorDto, Entry } from "./lib/types";
@@ -42,24 +43,13 @@ function baseName(path: string | null): string {
   return index >= 0 ? normalized.slice(index + 1) : normalized;
 }
 
-/**
- * 判断错误是否值得再要一次密码（重试表：`PasswordRequired` /
- * `WrongPassword` 允许带密码重试；`Corrupt` 等一律不给密码框）。
- */
-function passwordRetryKind(
-  dto: ArchiveErrorDto,
-): "PasswordRequired" | "WrongPassword" | null {
-  if (dto.kind === "PasswordRequired" || dto.kind === "WrongPassword") {
-    return dto.kind;
-  }
-  return null;
-}
-
 /** 加密条目打开失败后的密码重试请求；`retry` 带密码重放失败的命令。 */
 interface EntryPasswordPrompt {
-  error: "PasswordRequired" | "WrongPassword";
+  error: PasswordRetryKind;
   /** 归档文件名，仅用于展示。 */
   archiveName: string;
+  /** 重放命令是否在途（`PasswordDialog` 据此禁用输入与提交）。 */
+  busy: boolean;
   retry: (password: string) => Promise<void>;
 }
 
@@ -129,6 +119,8 @@ export default function App() {
   const [executableBusy, setExecutableBusy] = useState(false);
   /** 同步守卫：状态更新前的重复点击也不能再次发命令。 */
   const openingExecutableRef = useRef(false);
+  /** 非可执行条目打开 / 密码重放命令的同步守卫（同 `openingExecutableRef`）。 */
+  const openingEntryRef = useRef(false);
   /** 当前整页视图；设置页替换工具栏与文件区。 */
   const [view, setView] = useState<"archive" | "settings">("archive");
 
@@ -227,6 +219,9 @@ export default function App() {
 
     openingExecutableRef.current = true;
     setExecutableBusy(true);
+    setEntryPasswordPrompt((current) =>
+      current === null ? null : { ...current, busy: true },
+    );
     setPendingExecutable((current) =>
       current === null ? null : { ...current, error: null, busy: true },
     );
@@ -246,6 +241,7 @@ export default function App() {
         setEntryPasswordPrompt({
           error: retryable,
           archiveName: baseName(pendingExecutable.archivePath),
+          busy: false,
           retry: (next) => runInTemp(next),
         });
       }
@@ -261,6 +257,9 @@ export default function App() {
     } finally {
       openingExecutableRef.current = false;
       setExecutableBusy(false);
+      setEntryPasswordPrompt((current) =>
+        current === null ? null : { ...current, busy: false },
+      );
     }
   };
 
@@ -325,7 +324,8 @@ export default function App() {
         setEntryPasswordPrompt({
           error: retryable,
           archiveName: baseName(pendingExecutable.archivePath),
-          retry: (next) => openExecutableIn(dest, next),
+          busy: false,
+          retry: (next) => replayOpenIn(dest, next),
         });
       }
       setPendingExecutable((current) =>
@@ -340,6 +340,31 @@ export default function App() {
     }
   };
 
+  /**
+   * 密码重试重放 `openExecutableIn`；这条路径没有 `runInFolder` 的外层
+   * 在途守卫，这里自行加锁并置 busy，防止重复提交发出重复命令。
+   */
+  const replayOpenIn = async (dest: string, password?: string) => {
+    if (pendingExecutable === null || openingExecutableRef.current) {
+      return;
+    }
+
+    openingExecutableRef.current = true;
+    setExecutableBusy(true);
+    setEntryPasswordPrompt((current) =>
+      current === null ? null : { ...current, busy: true },
+    );
+    try {
+      await openExecutableIn(dest, password);
+    } finally {
+      openingExecutableRef.current = false;
+      setExecutableBusy(false);
+      setEntryPasswordPrompt((current) =>
+        current === null ? null : { ...current, busy: false },
+      );
+    }
+  };
+
   const cancelExecutable = () => {
     if (openingExecutableRef.current) {
       return;
@@ -349,9 +374,15 @@ export default function App() {
 
   /** 打开非可执行条目；密码类失败转入密码提示，重试带密码重放。 */
   const openPlainEntry = async (entry: Entry, password?: string) => {
-    if (archivePath === null) {
+    if (archivePath === null || openingEntryRef.current) {
       return;
     }
+
+    // 同步守卫：状态更新前的重复点击也不能再次发命令。
+    openingEntryRef.current = true;
+    setEntryPasswordPrompt((current) =>
+      current === null ? null : { ...current, busy: true },
+    );
     try {
       await openEntryWith(archivePath, entry.path, false, password);
       setOpenError(null);
@@ -363,6 +394,7 @@ export default function App() {
         setEntryPasswordPrompt({
           error: retryable,
           archiveName: baseName(archivePath),
+          busy: false,
           retry: (next) => openPlainEntry(entry, next),
         });
         return;
@@ -370,6 +402,11 @@ export default function App() {
       console.error("zex-arch: failed to open entry", entry.path, dto);
       setEntryPasswordPrompt(null);
       setOpenError(dto);
+    } finally {
+      openingEntryRef.current = false;
+      setEntryPasswordPrompt((current) =>
+        current === null ? null : { ...current, busy: false },
+      );
     }
   };
 
@@ -467,6 +504,8 @@ export default function App() {
         <PasswordDialog
           archiveName={entryPasswordPrompt.archiveName}
           error={entryPasswordPrompt.error}
+          scope="entry"
+          busy={entryPasswordPrompt.busy}
           onSubmit={(password) => {
             void entryPasswordPrompt.retry(password);
           }}

@@ -8,6 +8,7 @@ import {
   openFolder,
   toArchiveErrorDto,
 } from "../lib/commands";
+import { passwordRetryKind } from "../lib/errors";
 import type { ArchiveErrorDto, Entry } from "../lib/types";
 import { readViewMode, type ViewMode } from "../lib/viewMode";
 import { useSettingsStore } from "./useSettingsStore";
@@ -335,10 +336,10 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
         return;
       }
       const dto = toArchiveErrorDto(error);
-      // 重试表：只有密码类失败才值得再要一次密码；Corrupt 不给密码框
-      //（口令已验证过的格式报 Corrupt 时，再问密码只会掩盖「重新下载」
-      // 这个真正的修复）。
-      const retryable = dto.kind === "PasswordRequired" || dto.kind === "WrongPassword";
+      // 重试表（`passwordRetryKind` 是唯一事实源）：只有密码类失败才值得
+      // 再要一次密码；Corrupt 不给密码框（口令已验证过的格式报 Corrupt 时，
+      // 再问密码只会掩盖「重新下载」这个真正的修复）。
+      const retryable = passwordRetryKind(dto) !== null;
       set({
         entries: [],
         format: null,

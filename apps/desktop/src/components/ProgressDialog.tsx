@@ -2,9 +2,11 @@ import { useEffect, useRef, useState } from "react";
 
 import i18n, { useT } from "../i18n";
 import { openFolder } from "../lib/commands";
+import { passwordRetryKind } from "../lib/errors";
 import { formatBytes } from "../lib/format";
 import { useArchiveStore } from "../store/useArchiveStore";
 import { PasswordPrompt } from "./PasswordPrompt";
+import { useFocusTrap } from "./useFocusTrap";
 
 /** 成功后自动关闭的等待时间。 */
 const AUTO_CLOSE_MS = 3000;
@@ -25,6 +27,7 @@ function baseName(path: string): string {
 export function ProgressDialog() {
   const t = useT();
   const locale = i18n.language || "en";
+  const containerRef = useFocusTrap();
   const task = useArchiveStore((state) => state.task);
   const progress = useArchiveStore((state) => state.progress);
   const archivePath = useArchiveStore((state) => state.archivePath);
@@ -124,16 +127,18 @@ export function ProgressDialog() {
       ? t("progress.done")
       : t("progress.failed");
   const errorKind = task.error?.kind ?? "Io";
-  // 重试表：PasswordRequired / WrongPassword 内联要密码并带密码重试；
-  // Corrupt 绝不给密码框——自带口令验证信号的格式（ZIP AE-2、RAR5）报
-  // Corrupt 时密码已被证明正确，再问密码只会浪费时间并掩盖「重新下载」
-  // 这个真正的修复；无信号格式的错密与损坏不可区分，统一走 WrongPassword。
+  // 重试表（`passwordRetryKind` 是唯一事实源）：PasswordRequired /
+  // WrongPassword 内联要密码并带密码重试；Corrupt 绝不给密码框——自带口令
+  // 验证信号的格式（ZIP AE-2、RAR5）报 Corrupt 时密码已被证明正确，再问
+  // 密码只会浪费时间并掩盖「重新下载」这个真正的修复；无信号格式的错密与
+  // 损坏不可区分，统一走 WrongPassword。
   const needsPassword =
-    isError && (errorKind === "PasswordRequired" || errorKind === "WrongPassword");
+    isError && task.error !== null && passwordRetryKind(task.error) !== null;
 
   return (
     <div className="zx-modal" role="presentation">
       <section
+        ref={containerRef}
         className="zx-dialog"
         role="dialog"
         aria-modal="true"
@@ -223,6 +228,11 @@ export function ProgressDialog() {
             </p>
             {errorKind === "Corrupt" && (
               <p className="zx-dialog__hint">{t("errors.CorruptHint")}</p>
+            )}
+            {errorKind === "WrongPassword" && (
+              /* 无口令验证信号的格式把「密码正确 + 密文损坏」也报成密码
+                  错误，这里给出出口，避免用户困在密码重试循环里。 */
+              <p className="zx-dialog__hint">{t("errors.WrongPasswordHint")}</p>
             )}
             {task.error?.entry !== null &&
               task.error?.entry !== undefined && (

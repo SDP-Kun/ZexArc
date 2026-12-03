@@ -311,6 +311,28 @@ describe("open entry", () => {
     });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
+
+  it("ignores repeat double clicks on a plain file while the command is in flight", async () => {
+    let resolveOpen: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      resolveOpen = resolve;
+    });
+    mocks.openEntry.mockReturnValueOnce(pending);
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    const file = await screen.findByText("readme.txt");
+    fireEvent.doubleClick(file);
+    fireEvent.doubleClick(file);
+
+    // 在途守卫：重复点击不再发出第二个命令。
+    expect(mocks.openEntry).toHaveBeenCalledTimes(1);
+
+    resolveOpen();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(mocks.openEntry).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("password prompt when opening", () => {
@@ -529,5 +551,41 @@ describe("password prompt for encrypted entries", () => {
       { timeout: 5000 },
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("disables the entry password form while the retry command is in flight", async () => {
+    let resolveOpen: () => void = () => undefined;
+    const pending = new Promise<void>((resolve) => {
+      resolveOpen = resolve;
+    });
+    mocks.openEntry
+      .mockRejectedValueOnce({ kind: "PasswordRequired", entry: null })
+      .mockReturnValueOnce(pending);
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("readme.txt"));
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    // 命令在途：输入与提交被禁用，重复提交不再发命令。
+    await waitFor(
+      () => {
+        expect(within(dialog).getByLabelText("Password")).toBeDisabled();
+      },
+      { timeout: 5000 },
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+    expect(mocks.openEntry).toHaveBeenCalledTimes(2);
+
+    resolveOpen();
+    await waitFor(
+      () => {
+        expect(screen.queryByRole("dialog")).toBeNull();
+      },
+      { timeout: 5000 },
+    );
   });
 });

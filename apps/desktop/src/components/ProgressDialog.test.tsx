@@ -261,3 +261,36 @@ it("does not re-prompt for a password after the task switched to Corrupt", async
   );
   expect(within(dialog).queryByLabelText("Password")).toBeNull();
 });
+
+it("traps Tab focus inside the dialog", () => {
+  failedTask("WrongPassword");
+  render(<ProgressDialog />);
+
+  // spec §5.5 的内联密码字段在这个对话框里，Tab 不能逃到背景 UI。
+  const dialog = screen.getByRole("dialog");
+  const input = within(dialog).getByLabelText("Password");
+  const close = within(dialog).getByRole("button", { name: "Close" });
+  expect(input).toHaveFocus();
+
+  // Shift+Tab 从第一个元素循环到最后一个。
+  fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+  expect(close).toHaveFocus();
+
+  // Tab 从最后一个元素循环回第一个。
+  fireEvent.keyDown(close, { key: "Tab" });
+  expect(input).toHaveFocus();
+});
+
+it("hints that the file may be damaged on a wrong-password failure", () => {
+  failedTask("WrongPassword");
+  render(<ProgressDialog />);
+
+  const dialog = screen.getByRole("dialog");
+  // 无口令验证信号的格式把「密码正确 + 密文损坏」也报成密码错误，
+  // 提示必须给出出口，避免用户困在密码重试循环里。
+  expect(
+    within(dialog).getByText(
+      "If you are sure the password is right, the file may be damaged.",
+    ),
+  ).toBeInTheDocument();
+});

@@ -68,3 +68,25 @@ it("traps Tab focus inside the dialog", () => {
   fireEvent.keyDown(cancel, { key: "Tab" });
   expect(input).toHaveFocus();
 });
+
+it("distinguishes a single encrypted entry from an encrypted archive", () => {
+  render(<PasswordDialog scope="entry" onSubmit={vi.fn()} onCancel={vi.fn()} />);
+
+  expect(
+    screen.getByText("This entry is encrypted. Enter its password to continue."),
+  ).toBeInTheDocument();
+});
+
+it("hints that the file may be damaged when the password keeps failing", () => {
+  render(
+    <PasswordDialog error="WrongPassword" onSubmit={vi.fn()} onCancel={vi.fn()} />,
+  );
+
+  // 无口令验证信号的格式把「密码正确 + 密文损坏」也报成密码错误，
+  // 提示必须给出出口，避免用户困在密码重试循环里。
+  expect(
+    screen.getByText(
+      "If you are sure the password is right, the file may be damaged.",
+    ),
+  ).toBeInTheDocument();
+});

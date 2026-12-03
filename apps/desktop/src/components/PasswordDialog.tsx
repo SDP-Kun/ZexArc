@@ -1,4 +1,5 @@
 import { useT } from "../i18n";
+import type { PasswordRetryKind } from "../lib/errors";
 import { PasswordPrompt } from "./PasswordPrompt";
 import { useFocusTrap } from "./useFocusTrap";
 
@@ -6,7 +7,9 @@ export interface PasswordDialogProps {
   /** 归档文件名，仅用于展示。 */
   archiveName?: string;
   /** 上一次尝试的错误类别；`WrongPassword` 时额外显示密码错误提示。 */
-  error?: "PasswordRequired" | "WrongPassword";
+  error?: PasswordRetryKind;
+  /** 密码提示的场景：整包 / 列表加密（默认）或单个条目加密。 */
+  scope?: "archive" | "entry";
   /** 重开归档的命令是否在途。 */
   busy?: boolean;
   onSubmit: (password: string) => void;
@@ -22,6 +25,7 @@ export interface PasswordDialogProps {
 export function PasswordDialog({
   archiveName,
   error = "PasswordRequired",
+  scope = "archive",
   busy = false,
   onSubmit,
   onCancel,
@@ -51,13 +55,20 @@ export function PasswordDialog({
         </header>
 
         {error === "WrongPassword" && (
-          <p className="zx-dialog__error" role="alert">
-            {t("errors.WrongPassword")}
-          </p>
+          <>
+            <p className="zx-dialog__error" role="alert">
+              {t("errors.WrongPassword")}
+            </p>
+            {/* 无口令验证信号的格式把「密码正确 + 密文损坏」也报成密码错误，
+                这里给出出口，避免用户困在密码重试循环里。 */}
+            <p className="zx-dialog__hint">{t("errors.WrongPasswordHint")}</p>
+          </>
         )}
 
         <PasswordPrompt
-          hint={t("password.hint")}
+          hint={
+            scope === "entry" ? t("password.entryHint") : t("password.hint")
+          }
           busy={busy}
           submitLabel={t("common.open")}
           onSubmit={onSubmit}
