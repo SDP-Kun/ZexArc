@@ -5,6 +5,8 @@ import { useT } from "../i18n";
 export interface PasswordPromptProps {
   /** 密码类错误的补充提示；显示在输入框上方。 */
   hint?: string | null;
+  /** 独立的第二条提示（如「密码不保存」政策）；显示在 `hint` 之后。 */
+  note?: string | null;
   /** 提交回调；拿到用户输入的非空密码。 */
   onSubmit: (password: string) => void;
   /** 提供时渲染取消按钮（对话框场景）。 */
@@ -23,6 +25,7 @@ export interface PasswordPromptProps {
  */
 export function PasswordPrompt({
   hint = null,
+  note = null,
   onSubmit,
   onCancel,
   submitLabel,
@@ -47,6 +50,7 @@ export function PasswordPrompt({
       }}
     >
       {hint !== null && <p className="zx-dialog__hint">{hint}</p>}
+      {note !== null && <p className="zx-dialog__hint">{note}</p>}
       <label className="zx-dialog__label" htmlFor={inputId}>
         {t("password.label")}
       </label>

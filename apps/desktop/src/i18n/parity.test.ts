@@ -17,8 +17,8 @@ it("both locales document the filename-encoding boundary hint", () => {
   for (const locale of [en, zh]) {
     const hint = (locale as Record<string, any>).encoding?.hint;
     expect(typeof hint).toBe("string");
-    // 边界必须说清三件事：zip/tar/rar 是真修复、7z 与压缩流只是猜测、
-    // 唯一的验证方式是看结果换编码。
+    // 边界必须说清三件事：zip/tar/rar 与 TAR 链是真修复、7z 与单文件
+    // 压缩流只是猜测、唯一的验证方式是看结果换编码。
     expect(hint).toContain("ZIP");
     expect(hint).toContain("7z");
     expect(hint).toContain("TAR");
@@ -29,6 +29,18 @@ it("both locales document the filename-encoding boundary hint", () => {
     "another encoding",
   );
   expect((zh as Record<string, any>).encoding.hint).toContain("再试");
+});
+
+it("the boundary hint classifies tar chains as real repair in both locales", () => {
+  const enHint = (en as Record<string, any>).encoding.hint as string;
+  const zhHint = (zh as Record<string, any>).encoding.hint as string;
+
+  // tar.gz 这类 TAR 链与 ZIP/TAR/RAR 一样重解码原始名字节，属「真修复」侧；
+  // 「只靠猜」侧只能是 7z 与单文件压缩流。
+  expect(enHint).toContain("TAR chains");
+  expect(enHint).toContain("single-file compressed streams");
+  expect(zhHint).toContain("TAR 链");
+  expect(zhHint).toContain("单文件压缩流");
 });
 
 it("the boundary hint states the precondition and serves both clauses", () => {

@@ -90,3 +90,18 @@ it("hints that the file may be damaged when the password keeps failing", () => {
     ),
   ).toBeInTheDocument();
 });
+
+it("explains that the password is not stored, so an encoding switch re-asks", () => {
+  render(<PasswordDialog onSubmit={vi.fn()} onCancel={vi.fn()} />);
+
+  // 切换文件名编码会重开归档并重新要密码；不解释就会被当成切换失败。
+  expect(
+    screen.getByText(/Passwords are never stored/),
+  ).toBeInTheDocument();
+});
+
+it("keeps the storage note out of the entry-password dialog", () => {
+  render(<PasswordDialog scope="entry" onSubmit={vi.fn()} onCancel={vi.fn()} />);
+
+  expect(screen.queryByText(/never stored/)).toBeNull();
+});

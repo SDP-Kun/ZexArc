@@ -16,7 +16,8 @@ import { useSettingsStore } from "../store/useSettingsStore";
  * 当前值来自 `ArchiveListing.encoding`（Auto 时显示 Auto，见
  * [`currentEncodingSetting`]）；选择新编码会**重新打开当前归档**——编码在
  * `open` 时锁死，没有热切换。菜单底部的提示行说明覆盖的真实能力边界：
- * zip/tar/rar 重解码原始字节是真修复，7z 与压缩流只有启发式猜测。
+ * zip/tar/rar 与 tar.gz 这类 TAR 链重解码原始字节是真修复，7z 与单文件
+ * 压缩流只有启发式猜测。
  */
 export function EncodingSwitcher() {
   const t = useT();

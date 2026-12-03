@@ -73,7 +73,7 @@
     "big5": "Big5",
     "shiftJis": "Shift-JIS",
     "cp437": "CP437",
-    "hint": "ZIP/TAR/RAR re-decode raw name bytes: real repair when you pick the right encoding. 7z and compressed streams only guess: names may look right yet be wrong or damaged. Either way, check the list and try another encoding."
+    "hint": "ZIP, TAR, RAR and TAR chains (tar.gz and friends) re-decode raw name bytes: real repair when you pick the right encoding. 7z and single-file compressed streams (a lone .gz, .bz2, .xz or .zst) only guess: names may look right yet be wrong or damaged. Either way, check the list and try another encoding."
   },
   "view": {
     "label": "View",
@@ -101,6 +101,7 @@
     "title": "Enter password",
     "hint": "This archive is encrypted. Enter its password to continue.",
     "entryHint": "This entry is encrypted. Enter its password to continue.",
+    "persistHint": "Passwords are never stored — reopening the archive (for example after switching the filename encoding) asks again.",
     "label": "Password"
   },
   "titlebar": {

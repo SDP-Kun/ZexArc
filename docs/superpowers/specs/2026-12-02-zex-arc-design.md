@@ -176,7 +176,7 @@ open_folder_after = true
 | 分卷 | zip、7z、rar（分卷读取）；zip、7z（分卷创建） | 1.x |
 | 加密（读） | zip（AES-256 / ZipCrypto）、7z（AES-256）、rar | P1 |
 | 加密（写） | zip（ZipCrypto）P1；zip（AES-256）、7z（AES-256 及加密头）1.x | P1 / 1.x |
-| 文件名编码 | UTF-8 标志位优先；否则探测 GBK / Shift-JIS / CP437；界面可手动覆盖 | P0 |
+| 文件名编码 | UTF-8 标志位优先；否则探测 GBK / Big5 / Shift-JIS / CP437；界面可手动覆盖 | P0 |
 | 原地编辑 | zip、7z、tar（见 §5.4） | P2 |
 
 候选 crate（构建时验证维护状态与许可）：

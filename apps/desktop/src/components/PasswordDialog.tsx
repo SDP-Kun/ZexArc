@@ -69,6 +69,7 @@ export function PasswordDialog({
           hint={
             scope === "entry" ? t("password.entryHint") : t("password.hint")
           }
+          note={scope === "entry" ? null : t("password.persistHint")}
           busy={busy}
           submitLabel={t("common.open")}
           onSubmit={onSubmit}

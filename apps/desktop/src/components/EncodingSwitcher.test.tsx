@@ -82,7 +82,12 @@ describe("EncodingSwitcher", () => {
     clickTrigger(screen.getByRole("button", { name: "Encoding: GBK" }));
 
     const hint = screen.getByText(/raw name bytes/);
-    expect(hint).toHaveTextContent(/7z and compressed streams/);
+    // 分类必须正确：TAR 链（tar.gz 等）在「真修复」一侧，只有 7z 与
+    // 单文件压缩流在「只靠猜」一侧。
+    expect(hint).toHaveTextContent(
+      /TAR chains \(tar\.gz and friends\) re-decode raw name bytes/,
+    );
+    expect(hint).toHaveTextContent(/7z and single-file compressed streams/);
     expect(hint).toHaveTextContent(/try another encoding/);
   });
 
@@ -93,7 +98,8 @@ describe("EncodingSwitcher", () => {
     clickTrigger(screen.getByRole("button", { name: "编码：GBK" }));
 
     const hint = screen.getByText(/原始文件名字节/);
-    expect(hint).toHaveTextContent(/7z 与压缩流/);
+    expect(hint).toHaveTextContent(/与 tar\.gz 这类 TAR 链会重新解码原始文件名字节/);
+    expect(hint).toHaveTextContent(/7z 与单文件压缩流/);
     expect(hint).toHaveTextContent(/再试/);
   });
 
