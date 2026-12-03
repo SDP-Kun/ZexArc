@@ -7,6 +7,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Entry } from "./lib/types";
@@ -612,6 +613,29 @@ describe("password prompt for encrypted entries", () => {
 });
 
 describe("double-click handler", () => {
+  it("still opens the startup archive when StrictMode remounts the effect", async () => {
+    // `takeStartupPath` 取走即清空：若两轮 effect 各取一次，第二次只会拿到
+    // null。用调用计数模拟真实后端，并顺带锁住「只取一次」。
+    let calls = 0;
+    mocks.takeStartupPath.mockImplementation(() => {
+      calls += 1;
+      return Promise.resolve(calls === 1 ? ARCHIVE : null);
+    });
+
+    render(
+      <StrictMode>
+        <ThemeProvider>
+          <App />
+        </ThemeProvider>
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(mocks.listEntries).toHaveBeenCalledWith(ARCHIVE, undefined);
+    });
+    expect(mocks.takeStartupPath).toHaveBeenCalledTimes(1);
+  });
+
   it("runs the configured action for the archive passed at startup", async () => {
     mocks.takeStartupPath.mockResolvedValue(ARCHIVE);
 
@@ -670,6 +694,25 @@ describe("double-click handler", () => {
     await waitFor(() => {
       expect(mocks.openFolder).toHaveBeenCalledWith("C:\\archives");
     });
+  });
+
+  it("drops the ask dialog when another archive replaces the current one", async () => {
+    mocks.takeStartupPath.mockResolvedValue(ARCHIVE);
+    useSettingsStore.setState({
+      doubleClick: { ...createDefaultDoubleClick(), defaultAction: "ask" },
+    });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    act(() => {
+      useArchiveStore.setState({ archivePath: "C:\\archives\\other.zip" });
+    });
+
+    // 与可执行确认框、错误 toast 一致：换包后旧归档的待确认动作立即失效。
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.extractArchive).not.toHaveBeenCalled();
   });
 
   it("does nothing when the configured action is none", async () => {

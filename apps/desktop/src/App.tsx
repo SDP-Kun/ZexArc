@@ -154,6 +154,14 @@ export default function App() {
   const [askRequest, setAskRequest] = useState<AskRequest | null>(null);
   /** 同步守卫：双击执行中不接受第二个请求。 */
   const doubleClickRef = useRef(false);
+  /**
+   * 首个实例的启动路径请求；同一组件生命周期内只发一次。
+   *
+   * `takeStartupPath` 是取走即清空，而 StrictMode 会把 effect 卸载再挂载
+   * 一遍：若两轮各发一次，第一轮取到的路径会随 cleanup 丢弃，第二轮只能
+   * 拿到 null。把 promise 留在 ref 里，两轮共享同一结果。
+   */
+  const startupPathRef = useRef<Promise<string | null> | null>(null);
 
   const hasArchive =
     status === "ready" || status === "extracting" || status === "cancelling";
@@ -168,6 +176,8 @@ export default function App() {
     setPendingExecutable(null);
     setOpenError(null);
     setEntryPasswordPrompt(null);
+    // 询问框绑定的目标与归档名来自旧归档，换包后继续挂着会误导用户。
+    setAskRequest(null);
   }, [archivePath]);
 
   // 拖入窗口的 .zip / .tar 直接打开；其他文件忽略。
@@ -276,7 +286,13 @@ export default function App() {
     let disposed = false;
     let stopRequest: (() => void) | undefined;
 
-    void takeStartupPath()
+    // 取用 promise 只发一次：StrictMode 的第二轮 effect 复用它，不会因为
+    // 第一轮被 cleanup 丢掉结果而拿到空的槽。
+    if (startupPathRef.current === null) {
+      startupPathRef.current = takeStartupPath();
+    }
+
+    void startupPathRef.current
       .then((path) => {
         if (!disposed && path !== null) {
           handleDoubleClickPath(path);

@@ -54,6 +54,17 @@ describe("runDoubleClick", () => {
     });
   });
 
+  it("passes auto explicitly so the settings default encoding does not leak in", async () => {
+    const deps = makeDeps();
+    const settings = settingsWith({ defaultAction: "extract_here" });
+
+    await runDoubleClick(deps, settings, ARCHIVE);
+
+    // 省略第三参在 store 里等于「用设置页的 defaultEncoding」，与双击参数
+    // 里 auto = 自动探测的语义不同，因此 auto 也必须显式传下去。
+    expect(deps.openArchive).toHaveBeenCalledWith(ARCHIVE, undefined, "auto");
+  });
+
   it("extracts into a subfolder named after the archive", async () => {
     const deps = makeDeps();
     const settings = settingsWith({ defaultAction: "extract_to_folder" });

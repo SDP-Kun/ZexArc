@@ -66,17 +66,18 @@ interface ExtractDecision {
 }
 
 /**
- * 打开归档；`"auto"` 保持单参调用形状，命令层不发 `encoding` 键，
- * 与列表、解压的既有行为一致。
+ * 按决策的编码打开归档。
+ *
+ * 必须显式传第三参：store 的 `openArchive` 把「省略编码」解释成设置页的
+ * `defaultEncoding`，而双击参数里的 `"auto"` 是自动探测。store 收到
+ * `"auto"` 后会退回两参调用，命令层仍然不发 `encoding` 键。
  */
 function openWith(
   deps: DoubleClickDeps,
   archivePath: string,
   encoding: EncodingSetting,
 ): Promise<void> {
-  return encoding === "auto"
-    ? deps.openArchive(archivePath)
-    : deps.openArchive(archivePath, undefined, encoding);
+  return deps.openArchive(archivePath, undefined, encoding);
 }
 
 /**
