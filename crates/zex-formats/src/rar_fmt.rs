@@ -230,11 +230,16 @@ impl ArchiveReader for RarReader {
         // `unrar-rs` 的解压状态（固体字典等）随归档实例保存，不能跨条目
         // 复用；每次读取都重新打开归档。非固体归档按成员序号直接定位；
         // 固体归档中靠后的成员需要先解压并丢弃它之前的成员，代价与归档
-        // 大小线性相关。
+        // 大小线性相关。头加密（-hp）归档的头解析本身需要密码，因此重开
+        // 必须走 `open_with_password`；`set_password` 只影响成员解密。
         let file =
             File::open(&self.path).map_err(|error| io_error(error).with_entry(path.as_str()))?;
-        let mut archive =
-            RarArchive::open(file).map_err(|error| rar_error(error).with_entry(path.as_str()))?;
+        let mut archive = match &self.password {
+            Some(password) => RarArchive::open_with_password(file, password.as_str())
+                .map_err(|error| rar_error(error).with_entry(path.as_str()))?,
+            None => RarArchive::open(file)
+                .map_err(|error| rar_error(error).with_entry(path.as_str()))?,
+        };
         if let Some(password) = &self.password {
             archive.set_password(password.clone());
         }
@@ -284,8 +289,14 @@ impl ArchiveReader for RarReader {
         sink: &mut dyn EntrySink,
         cancel: &CancelToken,
     ) -> Result<(), ArchiveError> {
+        // 重开语义同 `read_entry`：头加密（-hp）归档的头解析需要密码。
         let file = File::open(&self.path).map_err(io_error)?;
-        let mut archive = RarArchive::open(file).map_err(rar_error)?;
+        let mut archive = match &self.password {
+            Some(password) => {
+                RarArchive::open_with_password(file, password.as_str()).map_err(rar_error)?
+            }
+            None => RarArchive::open(file).map_err(rar_error)?,
+        };
         if let Some(password) = &self.password {
             archive.set_password(password.clone());
         }

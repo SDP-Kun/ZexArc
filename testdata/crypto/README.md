@@ -33,9 +33,12 @@ $tmp = Join-Path $env:TEMP 'zex-crypto-src'
 New-Item -ItemType Directory -Force $tmp | Out-Null
 Set-Content -Path "$tmp\secret.txt" -Value 'zex-arch crypto fixture' -NoNewline -Encoding Ascii
 & "C:\Program Files\WinRAR\Rar.exe" a -idq -ep -phunter2 testdata\crypto\encrypted.rar "$tmp\secret.txt"
+& "C:\Program Files\WinRAR\Rar.exe" a -idq -ep -hphunter2 testdata\crypto\rar-header-encrypted.rar "$tmp\secret.txt"
 ```
 
 - `encrypted.rar` — RAR5 member encryption (WinRAR 7.30, includes the
   password check value used to report a wrong password).
+- `rar-header-encrypted.rar` — RAR5 with encrypted headers (`-hp`);
+  even the entry list needs the password.
 
 The fixtures are data only; the project does not ship or invoke WinRAR.

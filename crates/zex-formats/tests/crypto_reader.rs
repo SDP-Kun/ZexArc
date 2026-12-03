@@ -234,6 +234,42 @@ mod header_encrypted {
     }
 }
 
+/// RAR 头加密（`-hp`）归档：文件头本身加密，打开阶段就需要密码。
+mod rar_header_encrypted {
+    use super::*;
+
+    #[test]
+    fn missing_password_cannot_open() {
+        let error = RarReader::open_with_password(&fixture("rar-header-encrypted.rar"), None)
+            .map(|_| ())
+            .unwrap_err();
+        assert_kind(&error, ErrorKind::PasswordRequired, "RAR -hp / no password");
+    }
+
+    #[test]
+    fn wrong_password_reports_wrong_password() {
+        let error = RarReader::open_with_password(
+            &fixture("rar-header-encrypted.rar"),
+            Some(WRONG_PASSWORD),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert_kind(&error, ErrorKind::WrongPassword, "RAR -hp / wrong password");
+    }
+
+    #[test]
+    fn correct_password_lists_and_extracts() {
+        let mut reader = rar_reader("rar-header-encrypted.rar", Some(PASSWORD));
+        let entries = reader.entries().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].path.as_str(), ENTRY);
+
+        let dest = extract_all(reader.as_mut(), Some(PASSWORD)).unwrap();
+        let bytes = std::fs::read(dest.join(ENTRY)).unwrap();
+        assert_payload(&bytes, "RAR -hp / correct password");
+    }
+}
+
 /// 空字符串密码与不提供密码等价：加密内容仍然报 `PasswordRequired`。
 #[test]
 fn empty_password_is_treated_as_missing() {
