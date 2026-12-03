@@ -119,7 +119,7 @@ default_action = "extract_here"   # open | extract_here | extract_to_folder | as
 destination      = "{archive_dir}"   # 支持 {archive_dir} {archive_name} {user_downloads}
 conflict         = "ask"             # overwrite | skip | rename | ask
 delete_source    = false
-encoding         = "auto"            # auto | utf8 | gbk | shift_jis | cp437
+encoding         = "auto"            # auto | utf8 | gbk | big5 | shift_jis | cp437
 open_folder_after = true
 
 [double_click.overrides]
