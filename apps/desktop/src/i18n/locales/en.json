@@ -83,6 +83,11 @@
     "runInFolder": "Extract to a folder and run",
     "working": "Working…"
   },
+  "password": {
+    "title": "Enter password",
+    "hint": "This archive is encrypted. Enter its password to continue.",
+    "label": "Password"
+  },
   "titlebar": {
     "minimize": "Minimize",
     "maximize": "Maximize",
@@ -96,6 +101,7 @@
     "WrongPassword": "Wrong password",
     "PasswordRequired": "Password required",
     "Corrupt": "The archive is corrupted",
+    "CorruptHint": "The file may be damaged. Try downloading it again.",
     "Unsupported": "Unsupported format",
     "UnsafePath": "The archive contains an unsafe path",
     "Io": "File read or write failed",

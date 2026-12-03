@@ -83,6 +83,11 @@
     "runInFolder": "解压到指定目录后运行",
     "working": "正在处理…"
   },
+  "password": {
+    "title": "输入密码",
+    "hint": "该压缩包已加密，输入密码后继续。",
+    "label": "密码"
+  },
   "titlebar": {
     "minimize": "最小化",
     "maximize": "最大化",
@@ -96,6 +101,7 @@
     "WrongPassword": "密码错误",
     "PasswordRequired": "需要密码",
     "Corrupt": "压缩包已损坏",
+    "CorruptHint": "文件可能已损坏，建议重新下载后再试。",
     "Unsupported": "不支持的格式",
     "UnsafePath": "包内含有不安全路径",
     "Io": "文件读写失败",

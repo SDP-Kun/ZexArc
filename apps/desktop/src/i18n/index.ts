@@ -17,6 +17,7 @@ export const NAMESPACES = [
   "view",
   "menu",
   "openFile",
+  "password",
   "titlebar",
   "errors",
 ] as const;

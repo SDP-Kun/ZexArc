@@ -92,6 +92,7 @@ beforeEach(async () => {
     status: "ready",
     error: null,
     archivePath: ARCHIVE,
+    failedOpenPath: null,
     format: "zip",
     progress: null,
     task: null,
@@ -309,5 +310,107 @@ describe("open entry", () => {
       );
     });
     expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+});
+
+describe("password prompt when opening", () => {
+  it("prompts for a password and lists entries after the correct one", async () => {
+    mocks.pickArchive.mockResolvedValue(ARCHIVE);
+    mocks.listEntries
+      .mockRejectedValueOnce({ kind: "PasswordRequired", entry: null })
+      .mockResolvedValueOnce({
+        path: ARCHIVE,
+        format: "7z",
+        encoding: "utf-8",
+        entries: [TEXT_FILE],
+      });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    await waitFor(
+      () => {
+        expect(mocks.listEntries).toHaveBeenCalledWith(ARCHIVE, "hunter2");
+      },
+      { timeout: 5000 },
+    );
+    expect(
+      await screen.findByText("readme.txt", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("keeps the prompt open with a wrong-password hint and allows another try", async () => {
+    mocks.pickArchive.mockResolvedValue(ARCHIVE);
+    mocks.listEntries.mockRejectedValue({ kind: "WrongPassword", entry: null });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "wrong" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    expect(
+      await within(dialog).findByRole("alert", {}, { timeout: 5000 }),
+    ).toHaveTextContent("Wrong password");
+    await waitFor(
+      () => {
+        expect(mocks.listEntries).toHaveBeenCalledWith(ARCHIVE, "wrong");
+      },
+      { timeout: 5000 },
+    );
+    // 可以继续重试，输入框已清空等待新密码。
+    expect(within(dialog).getByLabelText("Password")).toHaveValue("");
+
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "right" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+    await waitFor(
+      () => {
+        expect(mocks.listEntries).toHaveBeenCalledWith(ARCHIVE, "right");
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it("closes the prompt on cancel without retrying", async () => {
+    mocks.pickArchive.mockResolvedValue(ARCHIVE);
+    mocks.listEntries.mockRejectedValueOnce({
+      kind: "PasswordRequired",
+      entry: null,
+    });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(mocks.listEntries).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not offer a password prompt when the archive is corrupt", async () => {
+    mocks.pickArchive.mockResolvedValue(ARCHIVE);
+    mocks.listEntries.mockRejectedValueOnce({ kind: "Corrupt", entry: null });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+
+    expect(
+      await screen.findByText("The archive is corrupted", {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByLabelText("Password")).toBeNull();
   });
 });

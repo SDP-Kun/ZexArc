@@ -4,6 +4,7 @@ import { ArchiveView } from "./components/ArchiveView";
 import { EmptyState } from "./components/EmptyState";
 import { ErrorToast } from "./components/ErrorToast";
 import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
+import { PasswordDialog } from "./components/PasswordDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { SettingsView } from "./components/SettingsView";
 import { StatusBar } from "./components/StatusBar";
@@ -47,12 +48,16 @@ export default function App() {
   const status = useArchiveStore((state) => state.status);
   const error = useArchiveStore((state) => state.error);
   const archivePath = useArchiveStore((state) => state.archivePath);
+  const failedOpenPath = useArchiveStore((state) => state.failedOpenPath);
   const viewMode = useArchiveStore((state) => state.viewMode);
   const currentDir = useArchiveStore((state) => state.currentDir);
   const openArchive = useArchiveStore((state) => state.openArchive);
   const extractTo = useArchiveStore((state) => state.extractTo);
   const extractSelected = useArchiveStore((state) => state.extractSelected);
   const cancel = useArchiveStore((state) => state.cancel);
+  const dismissPasswordPrompt = useArchiveStore(
+    (state) => state.dismissPasswordPrompt,
+  );
   const setViewMode = useArchiveStore((state) => state.setViewMode);
   const setCurrentDir = useArchiveStore((state) => state.setCurrentDir);
 
@@ -314,6 +319,19 @@ export default function App() {
         </>
       )}
       <ProgressDialog />
+      {failedOpenPath !== null && (
+        <PasswordDialog
+          archiveName={baseName(failedOpenPath)}
+          error={
+            error?.kind === "WrongPassword" ? "WrongPassword" : "PasswordRequired"
+          }
+          busy={status === "loading"}
+          onSubmit={(password) => {
+            void openArchive(failedOpenPath, password);
+          }}
+          onCancel={dismissPasswordPrompt}
+        />
+      )}
       {pendingExecutable !== null && (
         <OpenExecutableDialog
           archiveName={pendingExecutable.archiveName}

@@ -1,7 +1,8 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import i18n from "../i18n";
+import { extractArchive } from "../lib/commands";
 import { useArchiveStore } from "../store/useArchiveStore";
 import { ProgressDialog } from "./ProgressDialog";
 
@@ -21,6 +22,7 @@ beforeEach(async () => {
     status: "idle",
     error: null,
     archivePath: null,
+    failedOpenPath: null,
     format: null,
     progress: null,
     task: null,
@@ -98,4 +100,112 @@ it("auto-closes a later success after cancelling while hovered", () => {
   });
 
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+const SECRET_ARCHIVE = "C:\\archives\\secret.zip";
+
+function failedTask(kind: string): void {
+  useArchiveStore.setState({
+    status: "ready",
+    archivePath: SECRET_ARCHIVE,
+    progress: null,
+    task: {
+      dest: "D:\\out",
+      entries: null,
+      status: "error",
+      error: { kind, entry: null },
+    },
+  });
+}
+
+it("asks for the password inline in the progress dialog and retries with it", async () => {
+  failedTask("PasswordRequired");
+  vi.mocked(extractArchive).mockResolvedValue({
+    written: 1,
+    skipped: 0,
+    bytes: 5,
+    renamed: [],
+  });
+
+  render(<ProgressDialog />);
+
+  // spec §5.5：密码输入内联在同一任务窗口里，不另开对话框。
+  expect(screen.getAllByRole("dialog")).toHaveLength(1);
+  const dialog = screen.getByRole("dialog");
+  const input = within(dialog).getByLabelText("Password");
+  fireEvent.change(input, { target: { value: "hunter2" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+  await waitFor(
+    () => {
+      expect(extractArchive).toHaveBeenCalledWith(
+        SECRET_ARCHIVE,
+        expect.objectContaining({ password: "hunter2" }),
+      );
+    },
+    { timeout: 5000 },
+  );
+  // 提交后任务重新运行，密码框随错误状态一起消失。
+  expect(within(dialog).queryByLabelText("Password")).toBeNull();
+});
+
+it("shows the wrong-password hint and accepts a new password on retry", async () => {
+  failedTask("WrongPassword");
+  vi.mocked(extractArchive).mockResolvedValue({
+    written: 1,
+    skipped: 0,
+    bytes: 5,
+    renamed: [],
+  });
+
+  render(<ProgressDialog />);
+
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("alert")).toHaveTextContent("Wrong password");
+
+  const input = within(dialog).getByLabelText("Password");
+  fireEvent.change(input, { target: { value: "hunter2" } });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+  await waitFor(
+    () => {
+      expect(extractArchive).toHaveBeenCalledWith(
+        SECRET_ARCHIVE,
+        expect.objectContaining({ password: "hunter2" }),
+      );
+    },
+    { timeout: 5000 },
+  );
+});
+
+it("shows the corruption message with no password field for Corrupt", async () => {
+  failedTask("Corrupt");
+  vi.mocked(extractArchive).mockResolvedValue({
+    written: 0,
+    skipped: 0,
+    bytes: 0,
+    renamed: [],
+  });
+
+  render(<ProgressDialog />);
+
+  const dialog = screen.getByRole("dialog");
+  expect(within(dialog).getByRole("alert")).toHaveTextContent(
+    "The archive is corrupted",
+  );
+  // 损坏的真正修复是重新下载，提示必须指出来，而不是再要一次密码。
+  expect(
+    within(dialog).getByText("The file may be damaged. Try downloading it again."),
+  ).toBeInTheDocument();
+  expect(within(dialog).queryByLabelText("Password")).toBeNull();
+
+  // Corrupt 不做密码重试：普通重试保留（spec §5.5），且不携带密码。
+  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(extractArchive).toHaveBeenCalled(), {
+    timeout: 5000,
+  });
+  expect(extractArchive).toHaveBeenCalledWith(
+    SECRET_ARCHIVE,
+    expect.not.objectContaining({ password: expect.anything() }),
+  );
 });

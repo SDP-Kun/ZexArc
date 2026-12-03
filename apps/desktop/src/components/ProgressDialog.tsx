@@ -4,6 +4,7 @@ import i18n, { useT } from "../i18n";
 import { openFolder } from "../lib/commands";
 import { formatBytes } from "../lib/format";
 import { useArchiveStore } from "../store/useArchiveStore";
+import { PasswordPrompt } from "./PasswordPrompt";
 
 /** 成功后自动关闭的等待时间。 */
 const AUTO_CLOSE_MS = 3000;
@@ -122,6 +123,13 @@ export function ProgressDialog() {
     : isDone
       ? t("progress.done")
       : t("progress.failed");
+  const errorKind = task.error?.kind ?? "Io";
+  // 重试表：PasswordRequired / WrongPassword 内联要密码并带密码重试；
+  // Corrupt 绝不给密码框——自带口令验证信号的格式（ZIP AE-2、RAR5）报
+  // Corrupt 时密码已被证明正确，再问密码只会浪费时间并掩盖「重新下载」
+  // 这个真正的修复；无信号格式的错密与损坏不可区分，统一走 WrongPassword。
+  const needsPassword =
+    isError && (errorKind === "PasswordRequired" || errorKind === "WrongPassword");
 
   return (
     <div className="zx-modal" role="presentation">
@@ -211,14 +219,24 @@ export function ProgressDialog() {
         {isError && (
           <>
             <p className="zx-dialog__error" role="alert">
-              {t(`errors.${task.error?.kind ?? "Io"}`)}
+              {t(`errors.${errorKind}`)}
             </p>
+            {errorKind === "Corrupt" && (
+              <p className="zx-dialog__hint">{t("errors.CorruptHint")}</p>
+            )}
             {task.error?.entry !== null &&
               task.error?.entry !== undefined && (
                 <p className="zx-dialog__entry" title={task.error.entry}>
                   {task.error.entry}
                 </p>
               )}
+            {needsPassword && (
+              <PasswordPrompt
+                onSubmit={(password) => {
+                  void retryTask(password);
+                }}
+              />
+            )}
             <footer className="zx-dialog__actions">
               <button
                 type="button"
@@ -227,13 +245,15 @@ export function ProgressDialog() {
               >
                 {t("common.close")}
               </button>
-              <button
-                type="button"
-                className="zx-button zx-button--primary"
-                onClick={() => void retryTask()}
-              >
-                {t("common.retry")}
-              </button>
+              {!needsPassword && (
+                <button
+                  type="button"
+                  className="zx-button zx-button--primary"
+                  onClick={() => void retryTask()}
+                >
+                  {t("common.retry")}
+                </button>
+              )}
             </footer>
           </>
         )}

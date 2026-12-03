@@ -974,6 +974,33 @@
   margin-top: 20px;
 }
 
+/* ---------- 密码输入 ---------- */
+
+.zx-password {
+  display: flex;
+  flex-direction: column;
+}
+
+.zx-password__input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--zx-border);
+  border-radius: 6px;
+  background: var(--zx-bg);
+  color: var(--zx-text);
+  font-size: 13px;
+}
+
+.zx-password__input:focus-visible {
+  border-color: var(--zx-accent);
+  outline: none;
+}
+
+.zx-password__input:disabled {
+  opacity: 0.6;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .zx-progress__fill {
     transition: none;
