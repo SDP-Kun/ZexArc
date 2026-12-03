@@ -10,6 +10,7 @@ import {
 } from "../lib/commands";
 import { encodingSlug, type EncodingSetting } from "../lib/encoding";
 import { passwordRetryKind } from "../lib/errors";
+import type { ConflictSetting } from "../lib/settings";
 import type { ArchiveErrorDto, Entry } from "../lib/types";
 import { readViewMode, type ViewMode } from "../lib/viewMode";
 import { useSettingsStore } from "./useSettingsStore";
@@ -35,12 +36,25 @@ export interface ArchiveProgress {
   total: number;
 }
 
+/**
+ * 单次解压对全局设置的一次性覆盖。
+ *
+ * 双击处理器用它在不经设置页的情况下指定冲突策略与「解压后打开文件夹」；
+ * 缺省字段仍取 `useSettingsStore` 的当前值。
+ */
+export interface ExtractOverrides {
+  conflict?: ConflictSetting;
+  openFolderAfter?: boolean;
+}
+
 /** 当前解压任务，驱动 `ProgressDialog`。 */
 export interface ExtractTask {
   /** 解压目标目录。 */
   dest: string;
   /** 本次任务的条目选择；`null` 表示全量，重试时原样重放。 */
   entries: string[] | null;
+  /** 本次任务对全局设置的一次性覆盖；重试时原样重放。 */
+  overrides: ExtractOverrides;
   status: ExtractTaskStatus;
   /** 失败原因；`status === "error"` 时非空。 */
   error: ArchiveErrorDto | null;
@@ -98,10 +112,14 @@ export interface ArchiveState {
    * 锁死，没有热切换；必须整包重开。无归档或任务在跑时不做任何事。
    */
   reopenWithEncoding: (encoding: EncodingSetting) => Promise<void>;
-  /** 解压当前归档到 `dest`。 */
-  extractTo: (dest: string) => Promise<void>;
-  /** 只解压 `paths` 指定的条目到 `dest`。 */
-  extractSelected: (paths: string[], dest: string) => Promise<void>;
+  /** 解压当前归档到 `dest`；`overrides` 只对本次任务生效。 */
+  extractTo: (dest: string, overrides?: ExtractOverrides) => Promise<void>;
+  /** 只解压 `paths` 指定的条目到 `dest`；`overrides` 语义同 `extractTo`。 */
+  extractSelected: (
+    paths: string[],
+    dest: string,
+    overrides?: ExtractOverrides,
+  ) => Promise<void>;
   /** 用当前任务的原始目标与条目选择重试；`password` 为新输入的密码，
    * 缺省时沿用本任务已用过的密码。 */
   retryTask: (password?: string) => Promise<void>;
@@ -184,6 +202,7 @@ async function runExtract(
   dest: string,
   entries: string[] | null,
   password: string | undefined,
+  overrides: ExtractOverrides,
   run: number,
 ): Promise<void> {
   const archivePath = get().archivePath;
@@ -192,6 +211,10 @@ async function runExtract(
   }
 
   const settings = useSettingsStore.getState();
+  // 覆盖只对本次任务生效：缺省字段仍取设置页的当前值。
+  const conflict = overrides.conflict ?? settings.conflict;
+  const openFolderAfter =
+    overrides.openFolderAfter ?? settings.openFolderAfterExtract;
   let unlisten: (() => void) | null = null;
 
   set({
@@ -201,6 +224,7 @@ async function runExtract(
     task: {
       dest,
       entries: entries === null ? null : [...entries],
+      overrides,
       status: "running",
       error: null,
     },
@@ -220,7 +244,7 @@ async function runExtract(
 
     const report = await extractArchive(archivePath, {
       dest,
-      conflict: settings.conflict,
+      conflict,
       task_id: run,
       ...(entries === null ? {} : { entries }),
       ...(password ? { password } : {}),
@@ -247,7 +271,7 @@ async function runExtract(
       };
     });
 
-    if (settings.openFolderAfterExtract) {
+    if (openFolderAfter) {
       // 解压已经成功；打开文件夹失败不应把成功状态改成错误。
       void openFolder(dest).catch(() => undefined);
     }
@@ -288,6 +312,7 @@ function startExtract(
   dest: string,
   entries: string[] | null,
   password: string | undefined,
+  overrides: ExtractOverrides = {},
 ): Promise<void> {
   if (extractInFlight !== null) {
     return extractInFlight;
@@ -297,7 +322,15 @@ function startExtract(
   taskPassword = password;
   const run = ++extractRun;
   const taskId = run;
-  const promise = runExtract(set, get, dest, entries, password, run).finally(() => {
+  const promise = runExtract(
+    set,
+    get,
+    dest,
+    entries,
+    password,
+    overrides,
+    run,
+  ).finally(() => {
     if (extractInFlight === promise) {
       extractInFlight = null;
       extractTaskId = null;
@@ -406,13 +439,14 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     await get().openArchive(path, undefined, encoding);
   },
 
-  extractTo: (dest) => startExtract(set, get, dest, null, undefined),
+  extractTo: (dest, overrides) =>
+    startExtract(set, get, dest, null, undefined, overrides),
 
-  extractSelected: (paths, dest) => {
+  extractSelected: (paths, dest, overrides) => {
     if (paths.length === 0) {
       return Promise.resolve();
     }
-    return startExtract(set, get, dest, paths, undefined);
+    return startExtract(set, get, dest, paths, undefined, overrides);
   },
 
   retryTask: (password) => {
@@ -422,7 +456,15 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     }
     const effective =
       password !== undefined && password !== "" ? password : taskPassword;
-    return startExtract(set, get, task.dest, task.entries, effective);
+    // 原样重放本次任务的覆盖：双击指定过「跳过」的任务，重试仍要跳过。
+    return startExtract(
+      set,
+      get,
+      task.dest,
+      task.entries,
+      effective,
+      task.overrides,
+    );
   },
 
   cancel: async () => {

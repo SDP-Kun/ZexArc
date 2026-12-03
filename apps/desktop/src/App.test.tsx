@@ -22,6 +22,9 @@ const mocks = vi.hoisted(() => ({
   cancelExtract: vi.fn(),
   onExtractProgress: vi.fn(),
   onDragDrop: vi.fn(),
+  openFolder: vi.fn(),
+  takeStartupPath: vi.fn(),
+  onOpenRequest: vi.fn(),
 }));
 
 vi.mock("./lib/commands", () => ({
@@ -45,7 +48,9 @@ vi.mock("./lib/commands", () => ({
 
 import App from "./App";
 import i18n from "./i18n";
+import { createDefaultDoubleClick } from "./lib/doubleClick";
 import { useArchiveStore } from "./store/useArchiveStore";
+import { useSettingsStore } from "./store/useSettingsStore";
 import { ThemeProvider } from "./theme/ThemeProvider";
 
 const ARCHIVE = "C:\\archives\\sample.zip";
@@ -82,10 +87,26 @@ beforeEach(async () => {
     get: () => 640,
   });
   mocks.onDragDrop.mockResolvedValue(() => undefined);
+  mocks.takeStartupPath.mockResolvedValue(null);
+  mocks.onOpenRequest.mockResolvedValue(() => undefined);
+  mocks.listEntries.mockResolvedValue({
+    path: ARCHIVE,
+    format: "zip",
+    encoding: "utf-8",
+    entries: [TEXT_FILE, EXECUTABLE],
+  });
+  mocks.extractArchive.mockResolvedValue({
+    written: 1,
+    skipped: 0,
+    bytes: 10,
+    renamed: [],
+  });
   mocks.pickDirectory.mockResolvedValue("D:\\output");
   mocks.openEntry.mockResolvedValue(undefined);
   mocks.openPath.mockResolvedValue(undefined);
   mocks.openEntryIn.mockResolvedValue("D:\\output\\tools\\setup.BAT");
+  mocks.openFolder.mockResolvedValue(undefined);
+  useSettingsStore.setState({ doubleClick: createDefaultDoubleClick() });
   await i18n.changeLanguage("en");
   useArchiveStore.setState({
     entries: [TEXT_FILE, EXECUTABLE],
@@ -587,6 +608,83 @@ describe("password prompt for encrypted entries", () => {
       },
       { timeout: 5000 },
     );
+  });
+});
+
+describe("double-click handler", () => {
+  it("runs the configured action for the archive passed at startup", async () => {
+    mocks.takeStartupPath.mockResolvedValue(ARCHIVE);
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    await waitFor(() => {
+      expect(mocks.listEntries).toHaveBeenCalledWith(ARCHIVE, undefined);
+    });
+  });
+
+  it("runs the configured action when a second launch forwards an archive", async () => {
+    let forward: ((path: string) => void) | undefined;
+    mocks.onOpenRequest.mockImplementation((handler: (path: string) => void) => {
+      forward = handler;
+      return Promise.resolve(() => undefined);
+    });
+    const second = "C:\\archives\\second.7z";
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    await waitFor(() => expect(forward).toBeDefined());
+    act(() => forward?.(second));
+
+    await waitFor(() => {
+      expect(mocks.listEntries).toHaveBeenCalledWith(second, undefined);
+    });
+  });
+
+  it("asks first and extracts only after confirmation", async () => {
+    mocks.takeStartupPath.mockResolvedValue(ARCHIVE);
+    const base = createDefaultDoubleClick();
+    useSettingsStore.setState({
+      doubleClick: {
+        ...base,
+        defaultAction: "ask",
+        params: { ...base.params, conflict: "skip", openFolderAfter: true },
+      },
+    });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      within(dialog).getByRole("heading", { name: "Extract this archive?" }),
+    ).toBeInTheDocument();
+    expect(mocks.extractArchive).not.toHaveBeenCalled();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Extract" }));
+
+    await waitFor(() => {
+      expect(mocks.extractArchive).toHaveBeenCalledWith(
+        ARCHIVE,
+        expect.objectContaining({ dest: "C:\\archives", conflict: "skip" }),
+      );
+    });
+    await waitFor(() => {
+      expect(mocks.openFolder).toHaveBeenCalledWith("C:\\archives");
+    });
+  });
+
+  it("does nothing when the configured action is none", async () => {
+    mocks.takeStartupPath.mockResolvedValue(ARCHIVE);
+    useSettingsStore.setState({
+      doubleClick: { ...createDefaultDoubleClick(), defaultAction: "none" },
+    });
+
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    await waitFor(() => expect(mocks.takeStartupPath).toHaveBeenCalled());
+    await act(async () => undefined);
+
+    expect(mocks.listEntries).not.toHaveBeenCalled();
+    expect(mocks.extractArchive).not.toHaveBeenCalled();
   });
 });
 

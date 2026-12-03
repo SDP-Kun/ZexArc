@@ -42,7 +42,13 @@ it("renders an indeterminate bar when the total size is unknown", () => {
     archivePath: "C:\\archives\\sample.txt.gz",
     // 没有任何条目声明已知大小：total 为 0。
     progress: { done: 512, total: 0 },
-    task: { dest: "D:\\out", entries: null, status: "running", error: null },
+    task: {
+      dest: "D:\\out",
+      entries: null,
+      overrides: {},
+      status: "running",
+      error: null,
+    },
   });
 
   render(<ProgressDialog />);
@@ -59,7 +65,13 @@ it("keeps the percentage bar when the total size is known", () => {
     status: "extracting",
     archivePath: "C:\\archives\\sample.zip",
     progress: { done: 5, total: 10 },
-    task: { dest: "D:\\out", entries: null, status: "running", error: null },
+    task: {
+      dest: "D:\\out",
+      entries: null,
+      overrides: {},
+      status: "running",
+      error: null,
+    },
   });
 
   render(<ProgressDialog />);
@@ -77,7 +89,13 @@ it("auto-closes a later success after cancelling while hovered", () => {
     status: "extracting",
     archivePath: "C:\\archives\\sample.zip",
     progress: { done: 1, total: 10 },
-    task: { dest: "D:\\out", entries: null, status: "running", error: null },
+    task: {
+      dest: "D:\\out",
+      entries: null,
+      overrides: {},
+      status: "running",
+      error: null,
+    },
   });
 
   render(<ProgressDialog />);
@@ -92,7 +110,13 @@ it("auto-closes a later success after cancelling while hovered", () => {
     useArchiveStore.setState({
       status: "ready",
       progress: { done: 10, total: 10 },
-      task: { dest: "D:\\out", entries: null, status: "done", error: null },
+      task: {
+        dest: "D:\\out",
+        entries: null,
+        overrides: {},
+        status: "done",
+        error: null,
+      },
     });
   });
   expect(screen.getByRole("dialog")).toBeInTheDocument();
@@ -114,6 +138,7 @@ function failedTask(kind: string): void {
     task: {
       dest: "D:\\out",
       entries: null,
+      overrides: {},
       status: "error",
       error: { kind, entry: null },
     },
