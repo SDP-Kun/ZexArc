@@ -3,12 +3,17 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import {
   SUPPORTED_ARCHIVE_EXTENSIONS,
+  extractArchive,
   firstSupportedArchivePath,
   isSupportedArchivePath,
+  listEntries,
   pickArchive,
   toArchiveErrorDto,
 } from "./commands";
 
+const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 afterEach(() => {
@@ -115,4 +120,53 @@ it("maps unknown failures to Io", () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 
   expect(toArchiveErrorDto("boom")).toEqual({ kind: "Io", entry: null });
+});
+
+const LISTING = {
+  path: "C:\\a\\secret.7z",
+  format: "7z",
+  encoding: "utf-8",
+  entries: [],
+};
+
+it("passes the password to list_entries when provided", async () => {
+  invokeMock.mockResolvedValueOnce(LISTING);
+
+  await listEntries("C:\\a\\secret.7z", "hunter2");
+
+  expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+    path: "C:\\a\\secret.7z",
+    password: "hunter2",
+  });
+});
+
+it("does not send a password key when opening without one", async () => {
+  invokeMock.mockResolvedValueOnce(LISTING);
+
+  await listEntries("C:\\a\\secret.7z");
+
+  expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+    path: "C:\\a\\secret.7z",
+  });
+  expect(invokeMock.mock.calls[0]?.[1]).not.toHaveProperty("password");
+});
+
+it("forwards the password inside the extract request", async () => {
+  invokeMock.mockResolvedValueOnce({
+    written: 0,
+    skipped: 0,
+    bytes: 0,
+    renamed: [],
+  });
+
+  await extractArchive("C:\\a\\secret.zip", {
+    dest: "D:\\out",
+    task_id: 7,
+    password: "hunter2",
+  });
+
+  expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+    path: "C:\\a\\secret.zip",
+    request: { dest: "D:\\out", task_id: 7, password: "hunter2" },
+  });
 });

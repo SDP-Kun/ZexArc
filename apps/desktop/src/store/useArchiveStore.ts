@@ -53,6 +53,13 @@ export interface ArchiveState {
   error: ArchiveErrorDto | null;
   /** 当前归档路径；未打开时为 null。 */
   archivePath: string | null;
+  /**
+   * 上次打开失败、可带密码重试的归档路径；无待重试时为 null。
+   *
+   * 只在 `PasswordRequired` / `WrongPassword` 失败时记下路径，密码本身
+   * 不进状态（见 `retryTask` 的模块级 `taskPassword`）。
+   */
+  failedOpenPath: string | null;
   /** 归档格式：`"zip"`、`"tar"`、`"7z"`、`"rar"` 或压缩容器标识。 */
   format: string | null;
   /** 最近一次进度事件；空闲时为 null。 */
@@ -63,18 +70,21 @@ export interface ArchiveState {
   viewMode: ViewMode;
   /** 当前目录；`''` 表示根，两种视图共享。 */
   currentDir: string;
-  /** 打开归档并填充条目。 */
-  openArchive: (path: string) => Promise<void>;
+  /** 打开归档并填充条目；`password` 用于解密头加密归档。 */
+  openArchive: (path: string, password?: string) => Promise<void>;
   /** 解压当前归档到 `dest`。 */
   extractTo: (dest: string) => Promise<void>;
   /** 只解压 `paths` 指定的条目到 `dest`。 */
   extractSelected: (paths: string[], dest: string) => Promise<void>;
-  /** 用当前任务的原始目标与条目选择重试。 */
-  retryTask: () => Promise<void>;
+  /** 用当前任务的原始目标与条目选择重试；`password` 为新输入的密码，
+   * 缺省时沿用本任务已用过的密码。 */
+  retryTask: (password?: string) => Promise<void>;
   /** 取消正在执行的解压任务。 */
   cancel: () => Promise<void>;
   /** 关闭已结束（成功）的解压对话框。 */
   dismissTask: () => void;
+  /** 放弃打开失败后的密码提示；错误信息仍保留在主界面。 */
+  dismissPasswordPrompt: () => void;
   /** 切换视图并持久化。 */
   setViewMode: (mode: ViewMode) => void;
   /** 切换当前目录；打开新归档时自动回到根。 */
@@ -96,6 +106,16 @@ let extractInFlight: Promise<void> | null = null;
 
 /** 当前在途任务的前端 id；与 Rust 侧取消令牌一一对应。 */
 let extractTaskId: number | null = null;
+
+/**
+ * 当前解压任务的解密密码。
+ *
+ * 只驻模块内存、不进 React/zustand 状态，且「任务」持续到对话框被关闭或
+ * 取消为止：重试沿用它（`retryTask()` 无参重试不退回无密码请求），换新
+ * 任务、取消、关闭对话框、打开新归档时立即清除。密码不持久化、不写日志、
+ * 不进错误 `detail`。
+ */
+let taskPassword: string | undefined;
 
 /** 取消时等待后端清理的最长时间；超时后仍保持 `cancelling`。 */
 const CANCEL_SETTLE_TIMEOUT_MS = 5_000;
@@ -130,13 +150,14 @@ type SetState = (
  * 执行一次解压；`entries === null` 表示全量，否则只解压指定条目。
  *
  * `extractTo` 与 `extractSelected` 共用进度、取消与错误处理，保证两条路径
- * 的状态机完全一致。
+ * 的状态机完全一致。`password` 只在内存中随请求传递给后端。
  */
 async function runExtract(
   set: SetState,
   get: () => ArchiveState,
   dest: string,
   entries: string[] | null,
+  password: string | undefined,
   run: number,
 ): Promise<void> {
   const archivePath = get().archivePath;
@@ -176,11 +197,14 @@ async function runExtract(
       conflict: settings.conflict,
       task_id: run,
       ...(entries === null ? {} : { entries }),
+      ...(password ? { password } : {}),
     });
     if (run !== extractRun) {
       return;
     }
 
+    // 任务成功后不再有重试，密码立即从内存清除。
+    taskPassword = undefined;
     set((state) => {
       const total = state.progress?.total ?? report.bytes;
       return {
@@ -205,6 +229,7 @@ async function runExtract(
     const dto = toArchiveErrorDto(error);
     // 取消是用户主动行为，不当作失败展示。
     if (dto.kind === "Cancelled") {
+      taskPassword = undefined;
       set({ status: "ready", progress: null, task: null, error: null });
       return;
     }
@@ -232,14 +257,17 @@ function startExtract(
   get: () => ArchiveState,
   dest: string,
   entries: string[] | null,
+  password: string | undefined,
 ): Promise<void> {
   if (extractInFlight !== null) {
     return extractInFlight;
   }
 
+  // 新任务接管密码：上一个任务的密码不再被任何重试沿用。
+  taskPassword = password;
   const run = ++extractRun;
   const taskId = run;
-  const promise = runExtract(set, get, dest, entries, run).finally(() => {
+  const promise = runExtract(set, get, dest, entries, password, run).finally(() => {
     if (extractInFlight === promise) {
       extractInFlight = null;
       extractTaskId = null;
@@ -260,22 +288,28 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
   status: "idle",
   error: null,
   archivePath: null,
+  failedOpenPath: null,
   format: null,
   progress: null,
   task: null,
   viewMode: readViewMode(),
   currentDir: "",
 
-  openArchive: async (path) => {
+  openArchive: async (path, password) => {
     if (get().status === "extracting" || get().status === "cancelling") {
       return;
     }
 
     const run = ++openRun;
+    // 换了别的归档，旧的密码重试提示立即失效；重试同一路径时保留，
+    // 让提示框在带密码重开期间不闪断。
+    const keepPrompt = get().failedOpenPath === path;
+    taskPassword = undefined;
     set({
       entries: [],
       format: null,
       archivePath: null,
+      failedOpenPath: keepPrompt ? path : null,
       status: "loading",
       error: null,
       progress: null,
@@ -284,7 +318,7 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     });
 
     try {
-      const listing = await listEntries(path);
+      const listing = await listEntries(path, password);
       if (run !== openRun) {
         return;
       }
@@ -292,6 +326,7 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
         entries: listing.entries,
         format: listing.format,
         archivePath: listing.path || path,
+        failedOpenPath: null,
         status: "ready",
         error: null,
       });
@@ -299,33 +334,41 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
       if (run !== openRun) {
         return;
       }
+      const dto = toArchiveErrorDto(error);
+      // 重试表：只有密码类失败才值得再要一次密码；Corrupt 不给密码框
+      //（口令已验证过的格式报 Corrupt 时，再问密码只会掩盖「重新下载」
+      // 这个真正的修复）。
+      const retryable = dto.kind === "PasswordRequired" || dto.kind === "WrongPassword";
       set({
         entries: [],
         format: null,
         archivePath: null,
+        failedOpenPath: retryable ? path : null,
         status: "error",
-        error: toArchiveErrorDto(error),
+        error: dto,
         progress: null,
         task: null,
       });
     }
   },
 
-  extractTo: (dest) => startExtract(set, get, dest, null),
+  extractTo: (dest) => startExtract(set, get, dest, null, undefined),
 
   extractSelected: (paths, dest) => {
     if (paths.length === 0) {
       return Promise.resolve();
     }
-    return startExtract(set, get, dest, paths);
+    return startExtract(set, get, dest, paths, undefined);
   },
 
-  retryTask: () => {
+  retryTask: (password) => {
     const task = get().task;
     if (task === null || task.status !== "error") {
       return Promise.resolve();
     }
-    return startExtract(set, get, task.dest, task.entries);
+    const effective =
+      password !== undefined && password !== "" ? password : taskPassword;
+    return startExtract(set, get, task.dest, task.entries, effective);
   },
 
   cancel: async () => {
@@ -343,6 +386,8 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     const taskId = extractTaskId;
     const promise = extractInFlight;
 
+    // 任务被放弃，密码随之清除。
+    taskPassword = undefined;
     // 先递增代次，让即将到来的进度事件与结果不再写状态。
     extractRun += 1;
     set({ status: "cancelling", error: null });
@@ -367,7 +412,12 @@ export const useArchiveStore = create<ArchiveState>((set, get) => ({
     set({ status: "ready", progress: null, task: null, error: null });
   },
 
-  dismissTask: () => set({ task: null, progress: null }),
+  dismissTask: () => {
+    // 任务结束，密码随之清除。
+    taskPassword = undefined;
+    set({ task: null, progress: null });
+  },
+  dismissPasswordPrompt: () => set({ failedOpenPath: null }),
   setViewMode: (mode) => {
     useSettingsStore.getState().setViewMode(mode);
     set({ viewMode: mode });

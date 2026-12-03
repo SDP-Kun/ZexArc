@@ -52,6 +52,7 @@ function resetStore(): void {
     format: null,
     progress: null,
     task: null,
+    failedOpenPath: null,
     viewMode: "tree",
     currentDir: "",
   });
@@ -442,5 +443,143 @@ describe("cancel", () => {
 
     expect(cancelResolved).toBe(true);
     expect(useArchiveStore.getState().status).toBe("ready");
+  });
+});
+
+describe("passwords", () => {
+  /** `extract_archive` 只有在收到期望密码时才成功的模拟后端。 */
+  function mockExtractWithPassword(expected: string): void {
+    invokeMock.mockImplementation((command: string, args: unknown) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        const request = (args as { request: { password?: string } }).request;
+        return request.password === expected
+          ? Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] })
+          : Promise.reject({ kind: "PasswordRequired", entry: null });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+  }
+
+  it("passes the password to list_entries when opening an encrypted archive", async () => {
+    invokeMock.mockResolvedValueOnce(LISTING);
+
+    await useArchiveStore.getState().openArchive(LISTING.path, "hunter2");
+
+    expect(invokeMock).toHaveBeenCalledWith("list_entries", {
+      path: LISTING.path,
+      password: "hunter2",
+    });
+  });
+
+  it("keeps the failed path for a password retry and clears it on success", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    invokeMock.mockRejectedValueOnce({ kind: "PasswordRequired", entry: null });
+
+    await useArchiveStore.getState().openArchive("C:\\archives\\secret.rar");
+
+    expect(useArchiveStore.getState().failedOpenPath).toBe(
+      "C:\\archives\\secret.rar",
+    );
+    expect(useArchiveStore.getState().error?.kind).toBe("PasswordRequired");
+
+    invokeMock.mockResolvedValueOnce(LISTING);
+    await useArchiveStore
+      .getState()
+      .openArchive("C:\\archives\\secret.rar", "hunter2");
+
+    expect(useArchiveStore.getState().failedOpenPath).toBeNull();
+    expect(useArchiveStore.getState().status).toBe("ready");
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it("retries a failed extraction with the supplied password", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    mockExtractWithPassword("hunter2");
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+    expect(useArchiveStore.getState().task).toMatchObject({
+      status: "error",
+      error: { kind: "PasswordRequired", entry: null },
+    });
+
+    await useArchiveStore.getState().retryTask("hunter2");
+
+    const extractCalls = invokeMock.mock.calls.filter(
+      ([command]) => command === "extract_archive",
+    );
+    expect(extractCalls).toHaveLength(2);
+    expect(extractCalls[1]?.[1]).toMatchObject({
+      request: { password: "hunter2" },
+    });
+    expect(useArchiveStore.getState().task?.status).toBe("done");
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it("reuses the task password when retrying without a new one", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    let attempts = 0;
+    invokeMock.mockImplementation((command: string, args: unknown) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        attempts += 1;
+        const request = (args as { request: { password?: string } }).request;
+        if (request.password !== "hunter2") {
+          return Promise.reject({ kind: "PasswordRequired", entry: null });
+        }
+        if (attempts === 2) {
+          // 第一次带密码的尝试遇到瞬时 I/O 失败。
+          return Promise.reject({ kind: "Io", entry: null });
+        }
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+    await useArchiveStore.getState().retryTask("hunter2");
+    await useArchiveStore.getState().retryTask();
+
+    const extractCalls = invokeMock.mock.calls.filter(
+      ([command]) => command === "extract_archive",
+    );
+    expect(extractCalls).toHaveLength(3);
+    // 无参重试沿用任务内的密码，而不是退回无密码请求。
+    expect(extractCalls[2]?.[1]).toMatchObject({
+      request: { password: "hunter2" },
+    });
+    expect(useArchiveStore.getState().task?.status).toBe("done");
+    expect(consoleError).toHaveBeenCalled();
+  });
+
+  it("keeps the password out of store state and localStorage", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    mockExtractWithPassword("hunter2");
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output");
+    await useArchiveStore.getState().retryTask("hunter2");
+    expect(useArchiveStore.getState().task?.status).toBe("done");
+
+    expect(JSON.stringify(useArchiveStore.getState())).not.toContain("hunter2");
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index) ?? "";
+      expect(localStorage.getItem(key) ?? "").not.toContain("hunter2");
+    }
+    expect(consoleError).toHaveBeenCalled();
   });
 });

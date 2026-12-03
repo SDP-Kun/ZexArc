@@ -61,6 +61,13 @@ export interface ExtractRequest {
    * 文件按精确路径匹配，目录按 `<path>/` 前缀匹配。
    */
   entries?: string[] | null;
+  /**
+   * 解密密码；缺省表示未提供，空串与未提供等价。
+   *
+   * 密码只随本次 `invoke` 在内存中传递给后端：不持久化、不写日志、
+   * 不进错误 `detail`。
+   */
+  password?: string;
   /** 本次任务的前端生成 id；取消时后端据此匹配。 */
   task_id: number;
 }
@@ -150,9 +157,20 @@ async function invokeCommand<T>(
   }
 }
 
-/** 打开归档并列出条目。 */
-export function listEntries(path: string): Promise<ArchiveListing> {
-  return invokeCommand<ArchiveListing>("list_entries", { path });
+/**
+ * 打开归档并列出条目。
+ *
+ * `password` 用于解密头加密（7z `-mhe` / RAR `-hp`）归档；内容加密的归档
+ * 不带密码也能列出条目。密码只在内存中随本次调用传递，缺省时不发送该键。
+ */
+export function listEntries(
+  path: string,
+  password?: string,
+): Promise<ArchiveListing> {
+  return invokeCommand<ArchiveListing>("list_entries", {
+    path,
+    ...(password ? { password } : {}),
+  });
 }
 
 /** 解压当前归档到 `request.dest`。 */
