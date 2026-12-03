@@ -16,6 +16,8 @@ vi.mock("../lib/commands", () => ({
 }));
 
 beforeEach(async () => {
+  // 清空调用记录，避免上个测试的陈旧调用让 toHaveBeenCalledWith 假阳性。
+  vi.clearAllMocks();
   await i18n.changeLanguage("en");
   useArchiveStore.setState({
     entries: [],
@@ -199,7 +201,8 @@ it("shows the corruption message with no password field for Corrupt", async () =
   ).toBeInTheDocument();
   expect(within(dialog).queryByLabelText("Password")).toBeNull();
 
-  // Corrupt 不做密码重试：普通重试保留（spec §5.5），且不携带密码。
+  // Corrupt 不做密码重试：普通重试保留（spec §5.5）；本任务从未输入过
+  // 密码，因此重试请求不携带密码键。
   fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(extractArchive).toHaveBeenCalled(), {
     timeout: 5000,
@@ -208,4 +211,53 @@ it("shows the corruption message with no password field for Corrupt", async () =
     SECRET_ARCHIVE,
     expect.not.objectContaining({ password: expect.anything() }),
   );
+});
+
+it("does not re-prompt for a password after the task switched to Corrupt", async () => {
+  failedTask("PasswordRequired");
+  vi.mocked(extractArchive)
+    .mockRejectedValueOnce({ kind: "Corrupt", entry: "bad.bin" })
+    .mockResolvedValueOnce({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+
+  render(<ProgressDialog />);
+  const dialog = screen.getByRole("dialog");
+
+  fireEvent.change(within(dialog).getByLabelText("Password"), {
+    target: { value: "hunter2" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+
+  // 带密码重试后转为 Corrupt。
+  await waitFor(() => expect(extractArchive).toHaveBeenCalledTimes(1), {
+    timeout: 5000,
+  });
+  expect(extractArchive).toHaveBeenNthCalledWith(
+    1,
+    SECRET_ARCHIVE,
+    expect.objectContaining({ password: "hunter2" }),
+  );
+  await waitFor(
+    () => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "The archive is corrupted",
+      );
+    },
+    { timeout: 5000 },
+  );
+  // Corrupt 阶段：无密码框、不再询问密码。
+  expect(within(dialog).queryByLabelText("Password")).toBeNull();
+
+  // 普通重试不退化为 PasswordRequired：沿用任务密码重放并直接成功。
+  fireEvent.click(within(dialog).getByRole("button", { name: "Retry" }));
+  await waitFor(
+    () => expect(useArchiveStore.getState().task?.status).toBe("done"),
+    { timeout: 5000 },
+  );
+  expect(extractArchive).toHaveBeenCalledTimes(2);
+  expect(extractArchive).toHaveBeenNthCalledWith(
+    2,
+    SECRET_ARCHIVE,
+    expect.objectContaining({ password: "hunter2" }),
+  );
+  expect(within(dialog).queryByLabelText("Password")).toBeNull();
 });
