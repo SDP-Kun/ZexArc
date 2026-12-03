@@ -139,13 +139,22 @@ impl ArchiveReader for OpenedArchive {
 }
 
 /// 打开一个归档，返回统一的读取器接口。
-pub fn open_reader(path: &Path) -> Result<Box<dyn ArchiveReader>, ArchiveError> {
-    Ok(Box::new(open_archive(path)?))
+///
+/// `password` 用于解密：头加密（7z `-mhe` / RAR `-hp`）归档必须带密码才能
+/// 解析条目表，内容加密的归档在读取条目时使用。`None` 与空字符串都按未提供
+/// 处理；密码只在内存中传递，不持久化、不写日志、不进错误 detail。
+pub fn open_reader(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<Box<dyn ArchiveReader>, ArchiveError> {
+    Ok(Box::new(open_archive(path, password)?))
 }
 
 /// 列出归档中的全部条目及格式、编码信息。
-pub fn list(path: &Path) -> Result<ArchiveListing, ArchiveError> {
-    let mut archive = open_archive(path)?;
+///
+/// `password` 的语义同 [`open_reader`]。
+pub fn list(path: &Path, password: Option<&str>) -> Result<ArchiveListing, ArchiveError> {
+    let mut archive = open_archive(path, password)?;
     let format = archive.format();
     let encoding = encoding_slug(archive.encoding());
     let entries = archive.entries()?;
@@ -158,20 +167,22 @@ pub fn list(path: &Path) -> Result<ArchiveListing, ArchiveError> {
 }
 
 /// 按魔数打开归档；魔数无法识别时退回扩展名。
-fn open_archive(path: &Path) -> Result<OpenedArchive, ArchiveError> {
+fn open_archive(path: &Path, password: Option<&str>) -> Result<OpenedArchive, ArchiveError> {
     let format = detect_format(path)?;
     // 打开 / 列表阶段统一使用默认限额；命令层尚未暴露自定义 Limits。
     let limits = Limits::default();
     match format {
-        Format::Zip => ZipReader::open(path).map(OpenedArchive::Zip),
+        Format::Zip => ZipReader::open_with_password(path, password).map(OpenedArchive::Zip),
         Format::Tar => TarReader::open(path).map(OpenedArchive::Tar),
         Format::Gzip => open_compressed(path, "gzip", &limits),
         Format::Bzip2 => open_compressed(path, "bzip2", &limits),
         Format::Xz => open_compressed(path, "xz", &limits),
         Format::Zstd => open_compressed(path, "zstd", &limits),
-        Format::SevenZ => SevenZReader::open_with_limits(path, &limits).map(OpenedArchive::SevenZ),
+        Format::SevenZ => SevenZReader::open_with_limits_and_password(path, &limits, password)
+            .map(OpenedArchive::SevenZ),
         Format::Rar4 | Format::Rar5 => {
-            RarReader::open_with_limits(path, &limits).map(OpenedArchive::Rar)
+            RarReader::open_with_limits_and_password(path, &limits, password)
+                .map(OpenedArchive::Rar)
         }
         // ISO / CAB / LZH 仍属规划中的格式；`Format` 目前只有 ISO 变体，
         // 其余未识别格式在 `detect_format` 阶段已按扩展名拒绝。
@@ -262,7 +273,7 @@ mod tests {
         let archive = dir.path().join("sample.zip");
         write_zip(&archive);
 
-        let listing = list(&archive).unwrap();
+        let listing = list(&archive, None).unwrap();
 
         assert_eq!(listing.format, "zip");
         assert!(matches!(listing.encoding.as_str(), "utf-8" | "gbk"));
@@ -277,7 +288,7 @@ mod tests {
         let dot = dir.path().join("notes.dot");
         std::fs::write(&dot, b"not an archive").unwrap();
 
-        let error = list(&dot).unwrap_err();
+        let error = list(&dot, None).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Unsupported);
         assert!(error.entry.is_none());
@@ -291,7 +302,7 @@ mod tests {
         let truncated = dir.path().join("truncated.zip");
         std::fs::write(&truncated, b"PK").unwrap();
 
-        let error = list(&truncated).unwrap_err();
+        let error = list(&truncated, None).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Corrupt);
     }
@@ -371,7 +382,7 @@ mod tests {
         let archive = dir.path().join("bundle.tar.gz");
         write_tar_gz(&archive);
 
-        let listing = list(&archive).unwrap();
+        let listing = list(&archive, None).unwrap();
 
         assert_eq!(listing.format, "gzip");
         assert_eq!(listing.encoding, "utf-8");
@@ -385,7 +396,7 @@ mod tests {
         );
         assert_eq!(listing.entries[1].size, Some(5));
 
-        let mut reader = open_reader(&archive).unwrap();
+        let mut reader = open_reader(&archive, None).unwrap();
         assert_eq!(
             reader
                 .read_entry_bytes(&ArcPath::parse("nested/中文.txt").unwrap())
@@ -408,13 +419,13 @@ mod tests {
             let archive = dir.path().join(file_name);
             std::fs::write(&archive, bytes).unwrap();
 
-            let listing = list(&archive).unwrap();
+            let listing = list(&archive, None).unwrap();
             assert_eq!(listing.format, format, "{file_name}");
             assert_eq!(listing.entries.len(), 1, "{file_name}");
             assert_eq!(listing.entries[0].path.as_str(), "notes.txt", "{file_name}");
             assert_eq!(listing.encoding, "utf-8", "{file_name}");
 
-            let mut reader = open_reader(&archive).unwrap();
+            let mut reader = open_reader(&archive, None).unwrap();
             assert_eq!(
                 reader
                     .read_entry_bytes(&ArcPath::parse("notes.txt").unwrap())
@@ -431,7 +442,7 @@ mod tests {
         let archive = dir.path().join("bundle.7z");
         write_7z(&archive);
 
-        let listing = list(&archive).unwrap();
+        let listing = list(&archive, None).unwrap();
 
         assert_eq!(listing.format, "7z");
         assert_eq!(listing.encoding, "utf-8");
@@ -445,7 +456,7 @@ mod tests {
         );
         assert_eq!(listing.entries[1].size, Some(5));
 
-        let mut reader = open_reader(&archive).unwrap();
+        let mut reader = open_reader(&archive, None).unwrap();
         assert_eq!(
             reader
                 .read_entry_bytes(&ArcPath::parse("nested/中文.txt").unwrap())
@@ -462,7 +473,7 @@ mod tests {
     fn lists_rar_archive() {
         let archive = rar_fixture("sample.rar");
 
-        let listing = list(&archive).unwrap();
+        let listing = list(&archive, None).unwrap();
 
         assert_eq!(listing.format, "rar");
         assert_eq!(listing.encoding, "utf-8");
@@ -476,7 +487,7 @@ mod tests {
             .iter()
             .any(|entry| entry.path.as_str() == "中文名.txt"));
 
-        let mut reader = open_reader(&archive).unwrap();
+        let mut reader = open_reader(&archive, None).unwrap();
         assert_eq!(
             reader
                 .read_entry_bytes(&ArcPath::parse("hello.txt").unwrap())
@@ -496,7 +507,7 @@ mod tests {
 
         assert_eq!(detect_format(&archive).unwrap(), Format::Iso);
 
-        let error = list(&archive).unwrap_err();
+        let error = list(&archive, None).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported);
         assert!(
             error.detail.contains("Iso"),
@@ -513,7 +524,7 @@ mod tests {
         bytes.truncate(bytes.len() * 2 / 3);
         std::fs::write(&archive, bytes).unwrap();
 
-        let error = list(&archive).unwrap_err();
+        let error = list(&archive, None).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Corrupt);
     }

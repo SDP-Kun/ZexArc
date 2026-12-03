@@ -113,7 +113,7 @@ impl From<ConflictPolicyDto> for ConflictPolicy {
 }
 
 /// `extract_archive` 的参数。
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct ExtractRequest {
     /// 解压目标目录。
     pub dest: String,
@@ -127,15 +127,39 @@ pub struct ExtractRequest {
     /// 文件与目录的唯一依据。
     #[serde(default)]
     pub entries: Option<Vec<String>>,
+    /// 解密密码；`None` 或空串表示未提供。
+    ///
+    /// 密码只在内存中传递给解密器：不持久化、不写日志、不进错误 detail。
+    #[serde(default)]
+    pub password: Option<String>,
     /// 前端生成的任务 id；取消时用它匹配，防止迟到的取消命中新任务。
     #[serde(default)]
     pub task_id: u64,
 }
 
+/// 手写 `Debug`：密码一律脱敏，任何日志 / 断言输出都不含明文。
+impl std::fmt::Debug for ExtractRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtractRequest")
+            .field("dest", &self.dest)
+            .field("conflict", &self.conflict)
+            .field("entries", &self.entries)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("task_id", &self.task_id)
+            .finish()
+    }
+}
+
 /// 列出归档条目。
+///
+/// `password` 用于解密头加密（7z `-mhe` / RAR `-hp`）归档；内容加密的归档
+/// 不带密码也能列出条目。
 #[tauri::command]
-pub fn list_entries(path: String) -> Result<ArchiveListing, ArchiveErrorDto> {
-    service::list(Path::new(&path)).map_err(ArchiveErrorDto::from)
+pub fn list_entries(
+    path: String,
+    password: Option<String>,
+) -> Result<ArchiveListing, ArchiveErrorDto> {
+    service::list(Path::new(&path), password.as_deref()).map_err(ArchiveErrorDto::from)
 }
 
 /// 解压归档到 `request.dest`，期间通过 `extract://progress` 推送进度。
@@ -285,6 +309,7 @@ pub async fn open_entry(
     archive: String,
     entry: String,
     allow_execute: bool,
+    password: Option<String>,
 ) -> Result<(), ArchiveErrorDto> {
     ensure_entry_execution(&entry, allow_execute).map_err(ArchiveErrorDto::from)?;
 
@@ -304,6 +329,7 @@ pub async fn open_entry(
             &entry,
             &task_dest,
             ConflictPolicy::Overwrite,
+            password,
         )
     })
     .await;
@@ -336,6 +362,7 @@ pub async fn open_entry_in(
     archive: String,
     entry: String,
     dest: String,
+    password: Option<String>,
 ) -> Result<String, ArchiveErrorDto> {
     let dest_path = PathBuf::from(&dest);
     if !dest_path.is_absolute() {
@@ -352,6 +379,7 @@ pub async fn open_entry_in(
             &entry,
             &dest_path,
             ConflictPolicy::Rename,
+            password,
         )
     })
     .await;
@@ -467,7 +495,7 @@ fn run_extract(
     request: &ExtractRequest,
     cancel: &CancelToken,
 ) -> Result<ExtractReport, ArchiveError> {
-    let listing = service::list(path)?;
+    let listing = service::list(path, request.password.as_deref())?;
     let entries = filter_entries(listing.entries, request.entries.as_deref())?;
     // 只累加已知大小：单文件压缩流等条目的 size 为 None。全部未知时 total
     // 保持 0，前端据此显示不确定进度条。
@@ -483,6 +511,7 @@ fn run_extract(
         entries,
         Path::new(&request.dest),
         request.conflict.into(),
+        request.password.clone(),
         &progress,
         cancel,
     )
@@ -500,11 +529,12 @@ fn extract_entry_to(
     entry: &str,
     dest: &Path,
     conflict: ConflictPolicy,
+    password: Option<String>,
 ) -> Result<PathBuf, ArchiveError> {
     let arc_path = ArcPath::parse(entry)
         .map_err(|_| ArchiveError::new(ErrorKind::UnsafePath, "unsafe entry path"))?;
     let selection = [entry.to_owned()];
-    let listing = service::list(archive)?;
+    let listing = service::list(archive, password.as_deref())?;
     let entries = filter_entries(listing.entries, Some(&selection))?;
 
     let report = extract_entries(
@@ -512,6 +542,7 @@ fn extract_entry_to(
         entries,
         dest,
         conflict,
+        password,
         &zex_core::progress::NoopProgress,
         &CancelToken::new(),
     )?;
@@ -538,13 +569,15 @@ fn extract_entries(
     entries: Vec<Entry>,
     dest: &Path,
     conflict: ConflictPolicy,
+    password: Option<String>,
     progress: &dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<ExtractReport, ArchiveError> {
-    let mut reader = service::open_reader(path)?;
+    let mut reader = service::open_reader(path, password.as_deref())?;
     let options = ExtractOptions {
         dest: dest.to_path_buf(),
         conflict,
+        password,
         limits: Limits::default(),
         preserve_mtime: false,
     };
@@ -986,8 +1019,14 @@ mod tests {
         write_two_file_zip(&archive);
         let dest = create_unique_open_dir(&root.path().join("open")).unwrap();
 
-        let extracted =
-            extract_entry_to(&archive, "wanted.txt", &dest, ConflictPolicy::Overwrite).unwrap();
+        let extracted = extract_entry_to(
+            &archive,
+            "wanted.txt",
+            &dest,
+            ConflictPolicy::Overwrite,
+            None,
+        )
+        .unwrap();
 
         assert_eq!(extracted, dest.join("wanted.txt"));
         assert_eq!(fs::read_to_string(&extracted).unwrap(), "wanted");
@@ -1005,7 +1044,7 @@ mod tests {
         fs::write(&existing, b"original").unwrap();
 
         let extracted =
-            extract_entry_to(&archive, "wanted.txt", &dest, ConflictPolicy::Rename).unwrap();
+            extract_entry_to(&archive, "wanted.txt", &dest, ConflictPolicy::Rename, None).unwrap();
 
         assert_ne!(extracted, existing);
         assert_eq!(fs::read_to_string(&extracted).unwrap(), "wanted");
@@ -1019,8 +1058,14 @@ mod tests {
         write_two_file_zip(&archive);
         let dest = create_unique_open_dir(&root.path().join("open")).unwrap();
 
-        let error = extract_entry_to(&archive, "../escape.txt", &dest, ConflictPolicy::Overwrite)
-            .unwrap_err();
+        let error = extract_entry_to(
+            &archive,
+            "../escape.txt",
+            &dest,
+            ConflictPolicy::Overwrite,
+            None,
+        )
+        .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::UnsafePath);
         assert!(!root.path().join("escape.txt").exists());

@@ -94,7 +94,7 @@
   },
   "errors": {
     "WrongPassword": "密码错误",
-    "PasswordRequired": "此条目已加密，密码功能尚未支持",
+    "PasswordRequired": "需要密码",
     "Corrupt": "压缩包已损坏",
     "Unsupported": "不支持的格式",
     "UnsafePath": "包内含有不安全路径",

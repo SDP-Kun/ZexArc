@@ -94,7 +94,7 @@
   },
   "errors": {
     "WrongPassword": "Wrong password",
-    "PasswordRequired": "This entry is encrypted; passwords are not supported yet",
+    "PasswordRequired": "Password required",
     "Corrupt": "The archive is corrupted",
     "Unsupported": "Unsupported format",
     "UnsafePath": "The archive contains an unsafe path",
