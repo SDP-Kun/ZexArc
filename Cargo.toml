@@ -14,7 +14,15 @@ zex-formats = { path = "crates/zex-formats" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 encoding_rs = "0.8"
-zip = { version = "2", default-features = false, features = ["deflate", "time"] }
+# ZIP 读写。保持 default-features = false：本项目自行管理压缩后端，
+# 不需要 zip 默认附带的 bzip2 / zstd / lzma / xz / deflate64 解码器。
+# feature 组合与理由（P1.2 加密读取）：
+# - `deflate`：日常 ZIP 的标准压缩。
+# - `time`：DOS 时间转换（既有）。
+# - `aes-crypto`：AES-256（AE-1 / AE-2）解密所需；ZipCrypto 的读取路径在
+#   zip crate 中无条件编译（`src/zipcrypto.rs` 不受 feature gate），无需
+#   另开 feature。写入侧的 `with_aes_encryption` 同样由 `aes-crypto` 提供。
+zip = { version = "2", default-features = false, features = ["deflate", "time", "aes-crypto"] }
 tar = "0.4"
 time = "0.3"
 tempfile = "3"

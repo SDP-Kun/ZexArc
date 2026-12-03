@@ -99,6 +99,10 @@ pub struct SevenZReader {
     path: PathBuf,
     /// 文件名编码；7z 名称本身是 UTF-16，解码后恒为 UTF-8。
     encoding: Encoding,
+    /// 解密密码；`None` 与空字符串都表示未提供。
+    ///
+    /// 只保存在内存中、只用于解密：不持久化、不写日志、不放进错误 detail。
+    password: Option<String>,
     /// 打开时缓存的条目元数据。
     files: Vec<RawEntry>,
     /// 规范化路径 → `files` 下标；同名条目保留第一个。
@@ -111,10 +115,20 @@ impl SevenZReader {
     /// 打开时完成文件头解析与文件名编码探测，因此
     /// [`Self::detected_encoding`] 在任何 `entries` 调用之前即可使用。解析 /
     /// 截断错误归为 [`ErrorKind::Corrupt`]，文件系统 I/O 错误归为
-    /// [`ErrorKind::Io`]，需要密码的归档归为 [`ErrorKind::PasswordRequired`]，
-    /// 超出资源限额归为 [`ErrorKind::LimitExceeded`]。
+    /// [`ErrorKind::Io`]，加密内容在未提供密码时归为
+    /// [`ErrorKind::PasswordRequired`]、提供了密码但解密失败时归为
+    /// [`ErrorKind::WrongPassword`]，超出资源限额归为 [`ErrorKind::LimitExceeded`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
-        Self::open_with_limits(path, &Limits::default())
+        Self::open_with_limits_and_password(path, &Limits::default(), None)
+    }
+
+    /// 用解密密码打开一个 7z 文件。
+    ///
+    /// 头加密（`-mhe`）归档的条目表本身加密，必须在这里提供密码才能解析；
+    /// 仅内容加密的归档可以不带密码打开并列出条目。`None` 与空字符串都按
+    /// 未提供处理。
+    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Self, ArchiveError> {
+        Self::open_with_limits_and_password(path, &Limits::default(), password)
     }
 
     /// 打开一个 7z 文件，并在收集条目时应用资源限额。
@@ -123,7 +137,17 @@ impl SevenZReader {
     /// 返回 [`ErrorKind::LimitExceeded`]；头部与解码字典本身另有固定的内存
     /// 上限（见 [`MAX_DECODER_MEMORY_KB`]）。
     pub fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
-        let (_source, metadata) = open_archive(path)?;
+        Self::open_with_limits_and_password(path, limits, None)
+    }
+
+    /// 打开一个 7z 文件，同时提供解密密码与资源限额。
+    pub fn open_with_limits_and_password(
+        path: &Path,
+        limits: &Limits,
+        password: Option<&str>,
+    ) -> Result<Self, ArchiveError> {
+        let password = normalize_password(password);
+        let (_source, metadata) = open_archive(path, password.as_deref())?;
         if metadata.files.len() > limits.max_entries {
             return Err(ArchiveError::new(
                 ErrorKind::LimitExceeded,
@@ -175,6 +199,7 @@ impl SevenZReader {
         Ok(Self {
             path: path.to_path_buf(),
             encoding,
+            password,
             files,
             index,
         })
@@ -189,6 +214,10 @@ impl SevenZReader {
 }
 
 impl ArchiveReader for SevenZReader {
+    fn set_password(&mut self, password: Option<&str>) {
+        self.password = normalize_password(password);
+    }
+
     fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
         self.files.iter().map(RawEntry::to_entry).collect()
     }
@@ -202,8 +231,10 @@ impl ArchiveReader for SevenZReader {
             return Err(not_found(path));
         };
         let raw = &self.files[position];
-        if raw.encrypted {
-            // 内容加密的归档可以列出条目；密码支持属于后续 Wave。
+        // 加密条目在未提供密码时直接拒绝，不向解码器发起空密码尝试。
+        // 提供了密码则照常解码，失败按「已提供密码」语义分流（WrongPassword）。
+        let decrypting = raw.encrypted;
+        if decrypting && self.password.is_none() {
             return Err(
                 ArchiveError::new(ErrorKind::PasswordRequired, "encrypted entry")
                     .with_entry(path.as_str()),
@@ -220,14 +251,14 @@ impl ArchiveReader for SevenZReader {
 
         // 只重新解析头部并解码目标条目所在的块。之前的块被直接跳过，之后的
         // 块不会构建解码器；固体块内目标之前的条目仍需排空以推进共享解码流。
-        let (mut source, archive) =
-            open_archive(&self.path).map_err(|error| error.with_entry(path.as_str()))?;
+        let (mut source, archive) = open_archive(&self.path, self.password.as_deref())
+            .map_err(|error| error.with_entry(path.as_str()))?;
 
         // TOCTOU 防护：文件可能在 open 与本次读取之间被替换成块数更少的另一个
         // 合法 7z。缓存的块下标不能直接交给依赖索引，否则会越界 panic。
         validate_block(&archive, block_index).map_err(|error| error.with_entry(path.as_str()))?;
 
-        let password = Password::empty();
+        let password = password_object(self.password.as_deref());
         let decoder = BlockDecoder::new_with_memory_limit(
             1,
             MAX_DECODER_MEMORY_KB,
@@ -254,7 +285,8 @@ impl ArchiveReader for SevenZReader {
                     return match std::io::copy(reader, &mut std::io::sink()) {
                         Ok(_) => Ok(true),
                         Err(error) => {
-                            failure = Some(read_io_error(&error).with_entry(path.as_str()));
+                            failure =
+                                Some(read_io_error(&error, decrypting).with_entry(path.as_str()));
                             Ok(false)
                         }
                     };
@@ -262,13 +294,13 @@ impl ArchiveReader for SevenZReader {
 
                 matched = true;
                 expected = entry.size();
-                match write_entry(reader, out) {
+                match write_entry(reader, out, decrypting) {
                     Ok(count) => written = count,
                     Err(error) => failure = Some(error.with_entry(path.as_str())),
                 }
                 Ok(false)
             })
-            .map_err(|error| read_error(error).with_entry(path.as_str()))?;
+            .map_err(|error| read_error(error, decrypting).with_entry(path.as_str()))?;
 
         if let Some(error) = failure {
             return Err(error);
@@ -277,8 +309,16 @@ impl ArchiveReader for SevenZReader {
             return Err(not_found(path));
         }
         if written != expected {
+            // 长度不符是内容完整性失败；对加密条目（已提供密码）无法与
+            // 错密码解出垃圾后「恰好读完」以外的情况区分，按 WrongPassword
+            // 上报，与其它解密失败保持一致。
+            let kind = if decrypting {
+                ErrorKind::WrongPassword
+            } else {
+                ErrorKind::Corrupt
+            };
             return Err(ArchiveError::new(
-                ErrorKind::Corrupt,
+                kind,
                 format!("entry data truncated: expected {expected} bytes, read {written}"),
             )
             .with_entry(path.as_str()));
@@ -306,11 +346,11 @@ impl ArchiveReader for SevenZReader {
         sink: &mut dyn EntrySink,
         cancel: &CancelToken,
     ) -> Result<(), ArchiveError> {
-        let (mut source, archive) = open_archive(&self.path)?;
+        let (mut source, archive) = open_archive(&self.path, self.password.as_deref())?;
         if archive.files.len() != self.files.len() {
             return Err(archive_changed());
         }
-        let password = Password::empty();
+        let password = password_object(self.password.as_deref());
         let mut position = 0usize;
 
         while position < self.files.len() {
@@ -369,7 +409,11 @@ impl ArchiveReader for SevenZReader {
             }
 
             if let Some(stop_after) = last_wanted_stream {
-                if block_is_encrypted(&archive, block_index) {
+                // 加密块只有在未提供密码时才走「按元数据处理并报
+                // PasswordRequired」的短路；提供了密码就用它正常解码，
+                // 失败按「已提供密码」语义分流（WrongPassword）。
+                let block_encrypted = block_is_encrypted(&archive, block_index);
+                if block_encrypted && self.password.is_none() {
                     // 内容加密的块无法用空密码解码；按元数据顺序处理到最后一个
                     // 请求流条目，遇到请求的流条目时返回 PasswordRequired。
                     for raw in &self.files[start..=stop_after] {
@@ -466,15 +510,24 @@ impl ArchiveReader for SevenZReader {
                         let written = match copy_result {
                             Ok(written) => written,
                             Err(error) => {
-                                failure =
-                                    Some(read_io_error(&error).with_entry(entry.path.as_str()));
+                                failure = Some(
+                                    read_io_error(&error, block_encrypted)
+                                        .with_entry(entry.path.as_str()),
+                                );
                                 return Ok(false);
                             }
                         };
                         if written != expected {
+                            // 长度不符是内容完整性失败；对加密块（已提供密码）
+                            // 与其它解密失败一致按 WrongPassword 上报。
+                            let kind = if block_encrypted {
+                                ErrorKind::WrongPassword
+                            } else {
+                                ErrorKind::Corrupt
+                            };
                             failure = Some(
                                 ArchiveError::new(
-                                    ErrorKind::Corrupt,
+                                    kind,
                                     format!(
                                         "entry data truncated: expected {expected} bytes, \
                                          read {written}"
@@ -496,7 +549,8 @@ impl ArchiveReader for SevenZReader {
                         return Err(error);
                     }
                     result.map_err(|error| {
-                        read_error(error).with_entry(self.files[start].name.clone())
+                        read_error(error, block_encrypted)
+                            .with_entry(self.files[start].name.clone())
                     })?;
                     if index_in_group != stop_after - start + 1 {
                         return Err(ArchiveError::new(
@@ -563,12 +617,14 @@ fn block_is_encrypted(archive: &Archive, block_index: usize) -> bool {
 ///
 /// 头部解析和后续块解码都限制单个字典 / 模型最多申请
 /// [`MAX_DECODER_MEMORY_KB`]，避免恶意头部声明触发数 GiB 分配。
-fn open_archive(path: &Path) -> Result<(File, Archive), ArchiveError> {
+/// `password` 用于解密头加密（`-mhe`）归档的头部；`None` 表示未提供。
+fn open_archive(path: &Path, password: Option<&str>) -> Result<(File, Archive), ArchiveError> {
     let mut source = File::open(path).map_err(io_error)?;
     validate_start_header(&mut source)?;
-    let archive =
-        Archive::read_with_memory_limit(&mut source, &Password::empty(), MAX_DECODER_MEMORY_KB)
-            .map_err(open_error)?;
+    let password = password_object(password);
+    let supplied = !password.is_empty();
+    let archive = Archive::read_with_memory_limit(&mut source, &password, MAX_DECODER_MEMORY_KB)
+        .map_err(|error| open_error(error, supplied))?;
     Ok((source, archive))
 }
 
@@ -707,7 +763,14 @@ fn nt_time_to_unix_seconds(time: NtTime) -> i64 {
 }
 
 /// 把条目内容流写入 `out`，返回实际写出的字节数。
-fn write_entry(reader: &mut dyn Read, out: &mut dyn std::io::Write) -> Result<u64, ArchiveError> {
+///
+/// `decrypting` 为真（加密条目且已提供密码）时，读取失败按 [`read_io_error`]
+/// 的解密语义归类；写入 `out` 的失败始终是 [`ErrorKind::Io`]。
+fn write_entry(
+    reader: &mut dyn Read,
+    out: &mut dyn std::io::Write,
+    decrypting: bool,
+) -> Result<u64, ArchiveError> {
     let mut buffer = vec![0u8; READ_BUFFER];
     let mut written = 0u64;
     loop {
@@ -717,7 +780,7 @@ fn write_entry(reader: &mut dyn Read, out: &mut dyn std::io::Write) -> Result<u6
                 out.write_all(&buffer[..read]).map_err(io_error)?;
                 written += read as u64;
             }
-            Err(error) => return Err(read_io_error(&error)),
+            Err(error) => return Err(read_io_error(&error, decrypting)),
         }
     }
 }
@@ -737,13 +800,28 @@ fn io_error(error: std::io::Error) -> ArchiveError {
     ArchiveError::new(ErrorKind::Io, error.to_string())
 }
 
+/// 规范化解密密码：`None` 与空字符串都表示未提供。
+fn normalize_password(password: Option<&str>) -> Option<String> {
+    password
+        .filter(|password| !password.is_empty())
+        .map(str::to_owned)
+}
+
+/// 把可选密码转换为依赖的 [`Password`]；未提供时是空密码。
+fn password_object(password: Option<&str>) -> Password {
+    match password {
+        Some(password) => Password::new(password),
+        None => Password::empty(),
+    }
+}
+
 /// 打开阶段的错误映射。
 ///
 /// 文件打不开是 [`ErrorKind::Io`]；头部截断（`UnexpectedEof`）与 CRC / 结构
-/// 校验失败是 [`ErrorKind::Corrupt`]；需要密码或使用尚未支持特性的归档是
-/// [`ErrorKind::PasswordRequired`] / [`ErrorKind::Unsupported`]；超出内存或
-/// 条目限制是 [`ErrorKind::LimitExceeded`]。
-fn open_error(error: SevenZError) -> ArchiveError {
+/// 校验失败是 [`ErrorKind::Corrupt`]；超出内存或条目限制是
+/// [`ErrorKind::LimitExceeded`]；密码类错误按「是否提供了密码」拆分，见
+/// [`read_error`] 中的决策说明。
+fn open_error(error: SevenZError, password_supplied: bool) -> ArchiveError {
     let detail = error.to_string();
     match &error {
         SevenZError::Io(io, _) => io_or_truncated(io),
@@ -753,7 +831,7 @@ fn open_error(error: SevenZError) -> ArchiveError {
         | SevenZError::UnsupportedCompressionMethod(_)
         | SevenZError::Unsupported(_) => ArchiveError::new(ErrorKind::Unsupported, detail),
         SevenZError::PasswordRequired | SevenZError::MaybeBadPassword(_) => {
-            ArchiveError::new(ErrorKind::PasswordRequired, detail)
+            password_error(&error, password_supplied)
         }
         SevenZError::MaxMemLimited { .. }
         | SevenZError::EntryLimitExceeded { .. }
@@ -765,15 +843,24 @@ fn open_error(error: SevenZError) -> ArchiveError {
 }
 
 /// 读取阶段的错误映射。
-fn read_error(error: SevenZError) -> ArchiveError {
+///
+/// 密码类错误的语义拆分（本模块的核心决策）：
+/// - `PasswordRequired`：依赖只在**空密码**遇到 AES 编码器时产生它
+///   （未提供密码 → [`ErrorKind::PasswordRequired`]）。
+/// - `MaybeBadPassword(_)`：依赖只在**提供了密码**时产生它（解密 / 校验
+///   失败，错密码与密文损坏不可区分）→ [`ErrorKind::WrongPassword`]。
+///   历史实现把它与 `PasswordRequired` 一并折叠，导致「输错密码」被报成
+///   「需要密码」，用户永远看不到可重试的 WrongPassword，这是必须修的。
+/// - 其余映射与打开阶段一致。
+fn read_error(error: SevenZError, password_supplied: bool) -> ArchiveError {
     let detail = error.to_string();
     match &error {
-        SevenZError::Io(io, _) => read_io_error(io),
+        SevenZError::Io(io, _) => read_io_error(io, password_supplied),
         SevenZError::UnsupportedCompressionMethod(_) | SevenZError::Unsupported(_) => {
             ArchiveError::new(ErrorKind::Unsupported, detail)
         }
         SevenZError::PasswordRequired | SevenZError::MaybeBadPassword(_) => {
-            ArchiveError::new(ErrorKind::PasswordRequired, detail)
+            password_error(&error, password_supplied)
         }
         SevenZError::MaxMemLimited { .. }
         | SevenZError::EntryLimitExceeded { .. }
@@ -781,6 +868,27 @@ fn read_error(error: SevenZError) -> ArchiveError {
             ArchiveError::new(ErrorKind::LimitExceeded, detail)
         }
         _ => ArchiveError::new(ErrorKind::Corrupt, detail),
+    }
+}
+
+/// 密码类错误按「是否提供了密码」拆分。
+///
+/// - 提供了密码而解密 / 校验失败（`MaybeBadPassword`）→ [`ErrorKind::WrongPassword`]。
+/// - 未提供密码（`PasswordRequired`，或依赖在空密码下报告的 `MaybeBadPassword`）
+///   → [`ErrorKind::PasswordRequired`]。
+///
+/// 两种情况都绝不返回 [`ErrorKind::Corrupt`]：它们与「损坏」是互斥语义。
+fn password_error(error: &SevenZError, password_supplied: bool) -> ArchiveError {
+    let detail = error.to_string();
+    match error {
+        SevenZError::PasswordRequired => ArchiveError::new(ErrorKind::PasswordRequired, detail),
+        _ => {
+            if password_supplied {
+                ArchiveError::new(ErrorKind::WrongPassword, detail)
+            } else {
+                ArchiveError::new(ErrorKind::PasswordRequired, detail)
+            }
+        }
     }
 }
 
@@ -798,13 +906,23 @@ fn io_or_truncated(error: &std::io::Error) -> ArchiveError {
 
 /// 解压流读取错误：解码器用 `Other` 报告 CRC 校验失败，用 EOF / 非法数据
 /// 报告截断或损坏；只有其他类别才可能是真正的宿主 I/O 故障。
-fn read_io_error(error: &std::io::Error) -> ArchiveError {
+///
+/// `decrypting` 为真（加密内容且已提供密码）时，前一类是解密结果的完整性
+/// 校验失败，与密文损坏 / 错密码不可区分，按 [`ErrorKind::WrongPassword`]
+/// 上报（与 [`read_error`] 的密码语义一致）；未加密内容保持
+/// [`ErrorKind::Corrupt`]。
+fn read_io_error(error: &std::io::Error, decrypting: bool) -> ArchiveError {
     match error.kind() {
         std::io::ErrorKind::Other
         | std::io::ErrorKind::UnexpectedEof
         | std::io::ErrorKind::InvalidData
         | std::io::ErrorKind::InvalidInput => {
-            ArchiveError::new(ErrorKind::Corrupt, error.to_string())
+            let kind = if decrypting {
+                ErrorKind::WrongPassword
+            } else {
+                ErrorKind::Corrupt
+            };
+            ArchiveError::new(kind, error.to_string())
         }
         _ => ArchiveError::new(ErrorKind::Io, error.to_string()),
     }

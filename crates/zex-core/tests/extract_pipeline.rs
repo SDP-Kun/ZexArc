@@ -102,6 +102,7 @@ fn opts(dest: &std::path::Path, conflict: ConflictPolicy) -> ExtractOptions {
     ExtractOptions {
         dest: dest.to_path_buf(),
         conflict,
+        password: None,
         limits: Default::default(),
         preserve_mtime: false,
     }

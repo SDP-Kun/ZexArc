@@ -43,12 +43,18 @@ pub enum ConflictPolicy {
 }
 
 /// 解包选项。
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExtractOptions {
     /// 解包目标目录；不要求已存在。
     pub dest: PathBuf,
     /// 目标已存在时的处理策略。
     pub conflict: ConflictPolicy,
+    /// 解密加密条目用的密码；`None` 或空字符串表示未提供。
+    ///
+    /// [`extract`] 在开始读取前把它交给 [`ArchiveReader::set_password`]。
+    /// 安全约束：密码只在内存中传递，绝不持久化、不写日志、不放进
+    /// [`ArchiveError::detail`]（`detail` 会进 stderr 日志）。
+    pub password: Option<String>,
     /// 解包过程中的资源限额。
     pub limits: Limits,
     /// 是否保留修改时间。
@@ -56,6 +62,19 @@ pub struct ExtractOptions {
     /// P0 接受但忽略此字段：`filetime` 依赖尚未引入，时间戳恢复留待 P1
     /// 与 TAR 权限位一并实现。
     pub preserve_mtime: bool,
+}
+
+/// 手写 `Debug`：密码一律脱敏，任何日志 / 断言输出都不含明文。
+impl std::fmt::Debug for ExtractOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ExtractOptions")
+            .field("dest", &self.dest)
+            .field("conflict", &self.conflict)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("limits", &self.limits)
+            .field("preserve_mtime", &self.preserve_mtime)
+            .finish()
+    }
 }
 
 /// 解包结果统计。
@@ -144,6 +163,10 @@ fn run(
     if entries.is_empty() {
         return Ok(());
     }
+
+    // 把解密密码交给读取器；`read_entry` 与 `stream_entries` 共用同一份密码。
+    // 密码只在内存中传递，不进入任何错误 detail / 日志。
+    reader.set_password(opts.password.as_deref());
 
     let mut pipeline = PipelineSink::new(entries, opts, progress, cancel, state);
     // 流式读取器按归档顺序回调，只有调用方请求的顺序与归档顺序一致（请求项是

@@ -152,6 +152,7 @@ fn extract_options(dest: &Path) -> ExtractOptions {
     ExtractOptions {
         dest: dest.to_path_buf(),
         conflict: ConflictPolicy::Overwrite,
+        password: None,
         limits: Limits::default(),
         preserve_mtime: false,
     }

@@ -25,6 +25,10 @@ const READ_BUFFER: usize = 64 * 1024;
 pub struct ZipReader {
     archive: ZipArchive<File>,
     encoding: Encoding,
+    /// 解密密码；`None` 与空字符串都表示未提供。
+    ///
+    /// 只保存在内存中、只用于解密：不持久化、不写日志、不放进错误 detail。
+    password: Option<String>,
     /// 解码后路径 →（中央目录索引, 加密标志）。
     ///
     /// `zip` crate 自身按名称折叠同名条目，只保留一个索引；这里沿用相同
@@ -41,6 +45,14 @@ impl ZipReader {
     /// `entries` 调用之前即可使用。`zip` crate 报告的打开错误一律视为
     /// [`ErrorKind::Corrupt`]，文件系统 I/O 错误视为 [`ErrorKind::Io`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+        Self::open_with_password(path, None)
+    }
+
+    /// 用解密密码打开一个 ZIP 文件。
+    ///
+    /// ZIP 的中央目录不加密，打开 / 列表永远不需要密码；密码只在读取
+    /// 加密条目时使用。`None` 与空字符串都按未提供处理。
+    pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Self, ArchiveError> {
         let file = File::open(path).map_err(io_error)?;
         let mut archive = ZipArchive::new(file)
             .map_err(|err| ArchiveError::new(ErrorKind::Corrupt, err.to_string()))?;
@@ -48,6 +60,7 @@ impl ZipReader {
         Ok(Self {
             archive,
             encoding,
+            password: normalize_password(password),
             index: HashMap::new(),
             index_built: false,
         })
@@ -94,6 +107,10 @@ impl ZipReader {
 }
 
 impl ArchiveReader for ZipReader {
+    fn set_password(&mut self, password: Option<&str>) {
+        self.password = normalize_password(password);
+    }
+
     fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
         let count = self.archive.len();
         let mut entries = Vec::with_capacity(count);
@@ -135,12 +152,28 @@ impl ArchiveReader for ZipReader {
         out: &mut dyn std::io::Write,
     ) -> Result<(), ArchiveError> {
         let (index, encrypted) = self.find_entry(path)?;
-        if encrypted {
-            return Err(ArchiveError::new(ErrorKind::Unsupported, "encrypted entry")
-                .with_entry(path.as_str()));
+        // 加密条目在未提供密码时直接拒绝，不向解密器发起空密码尝试。
+        if encrypted && self.password.is_none() {
+            return Err(
+                ArchiveError::new(ErrorKind::PasswordRequired, "encrypted entry")
+                    .with_entry(path.as_str()),
+            );
         }
 
-        let mut file = self.archive.by_index(index).map_err(zip_read_error)?;
+        // 加密条目的一切内容读取 / 校验失败在提供密码后按 WrongPassword 上报
+        // （见 [`zip_read_error`] 与下方读循环的注释）；未加密条目保持原语义。
+        let decrypting = encrypted;
+        let password = self.password.clone();
+        let mut file = match &password {
+            Some(password) => self
+                .archive
+                .by_index_decrypt(index, password.as_bytes())
+                .map_err(|error| zip_read_error(error, decrypting))?,
+            None => self
+                .archive
+                .by_index(index)
+                .map_err(|error| zip_read_error(error, decrypting))?,
+        };
         let mut buffer = vec![0u8; READ_BUFFER];
         loop {
             match file.read(&mut buffer) {
@@ -150,10 +183,22 @@ impl ArchiveReader for ZipReader {
                     // 解压器把损坏 / 截断的 deflate 流报为 InvalidInput /
                     // UnexpectedEof，CRC 不匹配报为 InvalidData；都表示归档
                     // 数据损坏，而不是宿主 I/O 故障。写入 `out` 的失败仍归为 Io。
+                    //
+                    // 加密条目（已提供密码）的同一失败是解密结果校验不过：AES
+                    // 的验证值只有 2 字节、ZipCrypto 的口令校验约 1/256 假阳性，
+                    // CRC / 解码是最终裁决，与密文损坏不可区分。按 WrongPassword
+                    // 上报，让用户先重试密码（常见操作），而不是误报 Corrupt。
                     let kind = match error.kind() {
                         std::io::ErrorKind::InvalidData
                         | std::io::ErrorKind::InvalidInput
-                        | std::io::ErrorKind::UnexpectedEof => ErrorKind::Corrupt,
+                        | std::io::ErrorKind::UnexpectedEof
+                        | std::io::ErrorKind::Other => {
+                            if decrypting {
+                                ErrorKind::WrongPassword
+                            } else {
+                                ErrorKind::Corrupt
+                            }
+                        }
                         _ => ErrorKind::Io,
                     };
                     return Err(
@@ -193,6 +238,13 @@ fn io_error(error: std::io::Error) -> ArchiveError {
     ArchiveError::new(ErrorKind::Io, error.to_string())
 }
 
+/// 规范化解密密码：`None` 与空字符串都表示未提供。
+fn normalize_password(password: Option<&str>) -> Option<String> {
+    password
+        .filter(|password| !password.is_empty())
+        .map(str::to_owned)
+}
+
 /// 列表 / 查找阶段的 ZIP 错误：底层 I/O 单独归类，其余视为损坏。
 fn zip_error(error: ZipError) -> ArchiveError {
     match error {
@@ -201,11 +253,34 @@ fn zip_error(error: ZipError) -> ArchiveError {
     }
 }
 
-/// 读取阶段的 ZIP 错误：不受支持的特性单独归类。
-fn zip_read_error(error: ZipError) -> ArchiveError {
+/// 读取阶段的 ZIP 错误：不受支持的特性单独归类，密码类错误按语义分流。
+///
+/// 错误类别决策（`decrypting` = 读取的是加密条目且已提供密码）：
+/// - `InvalidPassword`：口令验证失败（AES 验证值或 ZipCrypto 头校验），
+///   一定是提供了错误密码 → [`ErrorKind::WrongPassword`]。
+/// - `UnsupportedArchive(PASSWORD_REQUIRED)`：加密条目没带密码（`zip` crate
+///   的固定哨兵串）→ [`ErrorKind::PasswordRequired`]。
+/// - 其余 `UnsupportedArchive`：压缩算法等特性不受支持 → [`ErrorKind::Unsupported`]。
+/// - `decrypting` 时的其他错误：解密结果的解码 / 校验失败，与密文损坏不可
+///   区分 → [`ErrorKind::WrongPassword`]（详见 [`ArchiveReader::read_entry`]）。
+/// - 未加密条目的其他错误：数据损坏 → [`ErrorKind::Corrupt`]。
+fn zip_read_error(error: ZipError, decrypting: bool) -> ArchiveError {
     match error {
         ZipError::Io(io) => io_error(io),
+        ZipError::InvalidPassword => {
+            ArchiveError::new(ErrorKind::WrongPassword, "password verification failed")
+        }
+        ZipError::UnsupportedArchive(detail) if detail == ZipError::PASSWORD_REQUIRED => {
+            ArchiveError::new(ErrorKind::PasswordRequired, detail)
+        }
         ZipError::UnsupportedArchive(detail) => ArchiveError::new(ErrorKind::Unsupported, detail),
-        other => ArchiveError::new(ErrorKind::Corrupt, other.to_string()),
+        other => {
+            let kind = if decrypting {
+                ErrorKind::WrongPassword
+            } else {
+                ErrorKind::Corrupt
+            };
+            ArchiveError::new(kind, other.to_string())
+        }
     }
 }

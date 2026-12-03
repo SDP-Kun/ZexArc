@@ -331,6 +331,9 @@ impl CompressedReader {
     }
 }
 
+/// 单文件压缩流没有加密概念（gzip / bzip2 / xz / zstd 均无密码支持），
+/// [`ArchiveReader::set_password`] 保持默认空实现：提供的密码被忽略，
+/// 条目也永远不带加密标志。
 impl ArchiveReader for CompressedReader {
     fn entries(&mut self) -> Result<Vec<Entry>, ArchiveError> {
         Ok(self.entries.clone())

@@ -123,6 +123,20 @@ impl Write for SinkWriter<'_> {
 
 /// 归档读取器。
 pub trait ArchiveReader {
+    /// 设置解密密码，供后续 [`Self::read_entry`] / [`Self::stream_entries`] 使用。
+    ///
+    /// 密码只保存在读取器内存中、只用于解密：绝不持久化、不写日志、不放进
+    /// [`ArchiveError::detail`]（`detail` 会进 stderr 日志）。`None` 与空字符串
+    /// 都表示未提供密码，遇到加密内容时读取器报 [`ErrorKind::PasswordRequired`]。
+    ///
+    /// 默认实现为空：没有加密概念的格式（tar、单文件压缩流）保持原样，
+    /// 提供的密码被忽略。支持加密的读取器必须覆写本方法。
+    ///
+    /// [`ErrorKind::PasswordRequired`]: crate::error::ErrorKind::PasswordRequired
+    fn set_password(&mut self, password: Option<&str>) {
+        let _ = password;
+    }
+
     /// 按归档中的顺序列出全部条目。
     ///
     /// 条目路径在返回前已解码并通过 [`ArcPath`] 校验；任何一个条目路径不安全
