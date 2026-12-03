@@ -52,6 +52,7 @@ fn options(dest: &Path) -> ExtractOptions {
         password: None,
         limits: Limits::default(),
         preserve_mtime: false,
+        encoding: zex_core::encoding::EncodingHint::Auto,
     }
 }
 

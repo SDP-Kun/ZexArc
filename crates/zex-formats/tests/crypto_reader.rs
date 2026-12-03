@@ -53,6 +53,7 @@ fn options(dest: &Path, password: Option<&str>) -> ExtractOptions {
         password: password.map(str::to_owned),
         limits: Limits::default(),
         preserve_mtime: false,
+        encoding: zex_core::encoding::EncodingHint::Auto,
     }
 }
 

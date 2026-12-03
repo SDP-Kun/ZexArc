@@ -105,6 +105,7 @@ fn opts(dest: &std::path::Path, conflict: ConflictPolicy) -> ExtractOptions {
         password: None,
         limits: Default::default(),
         preserve_mtime: false,
+        encoding: zex_core::encoding::EncodingHint::Auto,
     }
 }
 

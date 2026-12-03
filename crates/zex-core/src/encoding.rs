@@ -21,6 +21,66 @@ pub enum Encoding {
     Cp437,
 }
 
+/// 文件名编码的覆盖提示：自动探测或强制指定。
+///
+/// 各读取器在 `open` 时解析一批原始文件名，[`EncodingHint::resolve`] 决定
+/// 该批名称使用的编码：[`EncodingHint::Auto`] 保持现有探测逻辑，
+/// [`EncodingHint::Fixed`] 直接采用调用方指定的编码（用户手动覆盖）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EncodingHint {
+    /// 未覆盖：按 [`guess_encoding`] 探测。
+    #[default]
+    Auto,
+    /// 强制使用指定编码解码文件名。
+    Fixed(Encoding),
+}
+
+impl EncodingHint {
+    /// 解析一批原始文件名应使用的编码，返回编码与 `0.0..=1.0` 置信度。
+    ///
+    /// [`EncodingHint::Auto`] 未覆盖时走 [`guess_encoding`]；
+    /// [`EncodingHint::Fixed`] 覆盖时直接采用（置信度固定 `1.0`）。
+    pub fn resolve(&self, names: &[Vec<u8>], utf8_flag: bool) -> (Encoding, f32) {
+        match self {
+            Self::Auto => guess_encoding(names, utf8_flag),
+            Self::Fixed(encoding) => (*encoding, 1.0),
+        }
+    }
+
+    /// 对「已经解码成 Unicode」的名称应用覆盖，返回重解读后的名称。
+    ///
+    /// 语义见 [`redecode_name`]；[`EncodingHint::Auto`] 原样返回（名称本身
+    /// 就是自动解码的结果）。
+    pub fn redecode(&self, name: &str) -> String {
+        match self {
+            Self::Auto => name.to_owned(),
+            Self::Fixed(encoding) => redecode_name(name, *encoding),
+        }
+    }
+}
+
+/// 对「已经解码成 Unicode」的名称按指定编码重解读，返回解码后的名称。
+///
+/// 7z 名称以 UTF-16 存储、单文件压缩流的条目名来自宿主文件系统，两者都
+/// 没有可直接解码的原始字节。当成型于单字节代码页的名称被逐字节提升为
+/// 码位（常见乱码形态，如 GBK 字节按 Latin-1 显示）时，码位全部
+/// `<= U+00FF` 的名称可以还原出原始字节，再按 `encoding` 重新解码；含超出
+/// `U+00FF` 码位的名称无法还原字节，原样返回。[`Encoding::Utf8`] 也原样
+/// 返回（名称本身就是该编码的解码结果）。
+pub fn redecode_name(name: &str, encoding: Encoding) -> String {
+    if encoding == Encoding::Utf8 {
+        return name.to_owned();
+    }
+    let bytes: Option<Vec<u8>> = name
+        .chars()
+        .map(|ch| u8::try_from(ch as u32).ok())
+        .collect();
+    match bytes {
+        Some(bytes) => decode_name(&bytes, encoding),
+        None => name.to_owned(),
+    }
+}
+
 /// 候选编码，按同分时的决胜优先级排列。
 const CANDIDATES: [Encoding; 4] = [
     Encoding::Gbk,
@@ -214,5 +274,69 @@ mod tests {
         let names = vec![vec![0xFF, 0xFE, 0x00]];
         let (enc, _) = guess_encoding(&names, false);
         let _ = decode_name(&names[0], enc);
+    }
+
+    #[test]
+    fn auto_hint_resolves_like_guess_encoding() {
+        let names = vec![gbk("会议记录.docx"), gbk("报价单_终版.xlsx")];
+        let utf8_flag = true;
+        assert_eq!(
+            EncodingHint::Auto.resolve(&names, utf8_flag),
+            guess_encoding(&names, utf8_flag)
+        );
+        assert_eq!(
+            EncodingHint::Auto.resolve(&names, false),
+            guess_encoding(&names, false)
+        );
+    }
+
+    #[test]
+    fn fixed_hint_overrides_the_guess_with_full_confidence() {
+        // 名字全是 ASCII，探测会得到 UTF-8；覆盖必须赢。
+        let names = vec![b"readme.txt".to_vec()];
+        assert_eq!(
+            EncodingHint::Fixed(Encoding::Gbk).resolve(&names, true),
+            (Encoding::Gbk, 1.0)
+        );
+    }
+
+    #[test]
+    fn encoding_hint_defaults_to_auto() {
+        assert_eq!(EncodingHint::default(), EncodingHint::Auto);
+    }
+
+    #[test]
+    fn redecode_repairs_single_byte_range_mojibake() {
+        // GBK 字节逐字节提升为码位（Latin-1 形态乱码），覆盖后还原。
+        let mojibake: String = gbk("会议记录.docx")
+            .iter()
+            .map(|&byte| byte as char)
+            .collect();
+        assert_eq!(
+            EncodingHint::Fixed(Encoding::Gbk).redecode(&mojibake),
+            "会议记录.docx"
+        );
+    }
+
+    #[test]
+    fn redecode_keeps_names_beyond_the_single_byte_range() {
+        // 含 CJK 码位的名称无法还原为字节流，原样返回。
+        assert_eq!(
+            EncodingHint::Fixed(Encoding::Gbk).redecode("会议记录.docx"),
+            "会议记录.docx"
+        );
+    }
+
+    #[test]
+    fn redecode_is_identity_for_auto_and_utf8() {
+        let mojibake: String = gbk("会议记录.docx")
+            .iter()
+            .map(|&byte| byte as char)
+            .collect();
+        assert_eq!(EncodingHint::Auto.redecode(&mojibake), mojibake);
+        assert_eq!(
+            EncodingHint::Fixed(Encoding::Utf8).redecode(&mojibake),
+            mojibake
+        );
     }
 }

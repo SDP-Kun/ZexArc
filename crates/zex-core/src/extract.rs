@@ -15,6 +15,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::encoding::EncodingHint;
 use crate::entry::Entry;
 use crate::error::{ArchiveError, ErrorKind};
 use crate::limits::Limits;
@@ -62,6 +63,14 @@ pub struct ExtractOptions {
     /// P0 接受但忽略此字段：`filetime` 依赖尚未引入，时间戳恢复留待 P1
     /// 与 TAR 权限位一并实现。
     pub preserve_mtime: bool,
+    /// 文件名编码覆盖，缺省 [`EncodingHint::Auto`]。
+    ///
+    /// 文件名在读取器 `open` 时解码并缓存，[`extract`] 写盘用的条目名来自
+    /// 调用方传入的 `entries`；要让「列表与解压的文件名一致」，调用方必须
+    /// 用同一个 hint 打开 reader（如 `service::open_reader_with_encoding`）
+    /// 再传入 [`Self::encoding`]，否则强制编码下列表与解压会用到两套解码
+    /// 结果，表现为「列表看着对、解压出来还是乱码」或条目找不到。
+    pub encoding: EncodingHint,
 }
 
 /// 手写 `Debug`：密码一律脱敏，任何日志 / 断言输出都不含明文。
@@ -73,6 +82,7 @@ impl std::fmt::Debug for ExtractOptions {
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("limits", &self.limits)
             .field("preserve_mtime", &self.preserve_mtime)
+            .field("encoding", &self.encoding)
             .finish()
     }
 }
