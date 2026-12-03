@@ -458,6 +458,51 @@ fn rar5_damaged_data_with_correct_password_reports_corrupt() {
     );
 }
 
+/// 头未被封印的归档损坏 + 提供了密码 → 仍然是 `Corrupt`，绝不因「提供了
+/// 密码」把真损坏改判成密码错误、把用户困在密码重试循环里。
+///
+/// 与 `rar_fmt::open_engine` 的「无密码探测」配套锁定：只有确认头被封印的
+/// 失败才允许落到 `WrongPassword`。RAR4 `-hp` 错密码落进结构错误的路径
+/// 没有夹具（WinRAR 7.30 不产 RAR4），无法测试，诚实声明见 `open_engine`。
+#[test]
+fn damaged_plain_rar_with_password_still_reports_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("cut.rar");
+    let data = std::fs::read(fixture("encrypted.rar")).unwrap();
+    // 砍掉尾部：签名与头部完好（`is_rar5` 与无密码探测都能读到头），
+    // 但 walk 到不了 end-of-archive 头，必然报结构损坏。
+    std::fs::write(&archive, &data[..data.len() / 2]).unwrap();
+
+    let error = RarReader::open_with_password(&archive, Some(PASSWORD))
+        .map(|_| ())
+        .unwrap_err();
+    assert_kind(
+        &error,
+        ErrorKind::Corrupt,
+        "damaged plain RAR / password supplied",
+    );
+}
+
+/// 头加密（`-hp`）+ 正确密码 + 头损坏：password check value 已确认密码
+/// （决策表第 4 行），解封后暴露的头损坏是真损坏 → `Corrupt`，不再问密码。
+#[test]
+fn rar5_damaged_header_with_correct_password_reports_corrupt() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("cut-hp.rar");
+    let data = std::fs::read(fixture("rar-header-encrypted.rar")).unwrap();
+    // 同样砍掉尾部：头解封成功后 walk 缺 end-of-archive 头。
+    std::fs::write(&archive, &data[..data.len() / 2]).unwrap();
+
+    let error = RarReader::open_with_password(&archive, Some(PASSWORD))
+        .map(|_| ())
+        .unwrap_err();
+    assert_kind(
+        &error,
+        ErrorKind::Corrupt,
+        "RAR -hp / damaged headers with correct password",
+    );
+}
+
 /// 无口令验证信号（ZipCrypto）：正确密码 + 损坏与错密码不可区分。
 ///
 /// 文档化的格式局限：ZipCrypto 的口令检查只有约 1/256 强度，完整性失败无法
