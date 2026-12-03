@@ -151,4 +151,54 @@ describe("EncodingSwitcher", () => {
       screen.getByRole("button", { name: "Encoding: Auto" }),
     ).toBeInTheDocument();
   });
+
+  it("echoes the pending override during the password-prompt window", () => {
+    // 重开头加密归档失败后 status 是 error、归档不在 ready，但用户刚选的
+    // 覆盖仍是当前真相；控件不能退回设置默认值说「Auto」。
+    useArchiveStore.setState({
+      entries: [],
+      status: "error",
+      error: { kind: "PasswordRequired", entry: null },
+      archivePath: null,
+      failedOpenPath: ARCHIVE,
+      encoding: null,
+      encodingHint: "big5",
+    });
+    render(<EncodingSwitcher />);
+
+    expect(
+      screen.getByRole("button", { name: "Encoding: Big5" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows what auto detection produced next to the auto item", () => {
+    useArchiveStore.setState({ encoding: "gbk", encodingHint: "auto" });
+    render(<EncodingSwitcher />);
+
+    clickTrigger(screen.getByRole("button", { name: "Encoding: Auto" }));
+
+    expect(
+      screen.getByRole("menuitemradio", { name: "Auto (detected: GBK)" }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps the auto item plain when an override is the current choice", () => {
+    // 覆盖生效时列表回显的是覆盖值，不是探测结果；不能混进 Auto 项。
+    render(<EncodingSwitcher />);
+
+    clickTrigger(screen.getByRole("button", { name: "Encoding: GBK" }));
+
+    expect(
+      screen.getByRole("menuitemradio", { name: "Auto" }),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/detected/)).toBeNull();
+  });
+
+  it("marks the boundary hint as a note inside the menu", () => {
+    render(<EncodingSwitcher />);
+
+    clickTrigger(screen.getByRole("button", { name: "Encoding: GBK" }));
+
+    expect(screen.getByRole("note")).toHaveTextContent(/raw name bytes/);
+  });
 });

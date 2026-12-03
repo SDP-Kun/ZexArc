@@ -30,3 +30,15 @@ it("both locales document the filename-encoding boundary hint", () => {
   );
   expect((zh as Record<string, any>).encoding.hint).toContain("再试");
 });
+
+it("the boundary hint states the precondition and serves both clauses", () => {
+  const enHint = (en as Record<string, any>).encoding.hint as string;
+  const zhHint = (zh as Record<string, any>).encoding.hint as string;
+
+  // 「真修复」的前提是选对编码，不能只在中文里说。
+  expect(enHint).toContain("right encoding");
+  expect(zhHint).toContain("选对编码");
+  // 收尾句要服务两个子句，而不是只挂在 7z 一句上。
+  expect(enHint).toContain("Either way");
+  expect(zhHint).toContain("无论哪种格式");
+});

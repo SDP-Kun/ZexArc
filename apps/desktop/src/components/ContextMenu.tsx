@@ -114,7 +114,11 @@ export function ContextMenu({
           {item.label}
         </button>
       ))}
-      {hint !== undefined && <p className="zx-menu__hint">{hint}</p>}
+      {hint !== undefined && (
+        <p className="zx-menu__hint" role="note">
+          {hint}
+        </p>
+      )}
     </div>
   );
 }

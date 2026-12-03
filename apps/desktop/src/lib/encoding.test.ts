@@ -4,6 +4,7 @@ import {
   ENCODING_OPTIONS,
   ENCODING_SETTINGS,
   currentEncodingSetting,
+  encodingLabelKey,
   encodingSettingFromSlug,
   encodingSlug,
 } from "./encoding";
@@ -49,6 +50,26 @@ describe("encodingSettingFromSlug", () => {
     expect(encodingSettingFromSlug("koi8-r")).toBe("auto");
     expect(encodingSettingFromSlug("")).toBe("auto");
   });
+
+  it("falls back to the given value instead of auto", () => {
+    expect(encodingSettingFromSlug("koi8-r", "gbk")).toBe("gbk");
+  });
+});
+
+describe("encodingLabelKey", () => {
+  it("maps known slugs to their label keys", () => {
+    expect(encodingLabelKey("auto")).toBe("encoding.auto");
+    expect(encodingLabelKey("utf-8")).toBe("encoding.utf8");
+    expect(encodingLabelKey("gbk")).toBe("encoding.gbk");
+    expect(encodingLabelKey("big5")).toBe("encoding.big5");
+    expect(encodingLabelKey("shift-jis")).toBe("encoding.shiftJis");
+    expect(encodingLabelKey("cp437")).toBe("encoding.cp437");
+  });
+
+  it("reports unknown slugs instead of disguising them", () => {
+    expect(encodingLabelKey("koi8-r")).toBeNull();
+    expect(encodingLabelKey("")).toBeNull();
+  });
 });
 
 describe("currentEncodingSetting", () => {
@@ -70,5 +91,11 @@ describe("currentEncodingSetting", () => {
   it("keeps the override while the listing has not reported yet", () => {
     expect(currentEncodingSetting("gbk", null)).toBe("gbk");
     expect(currentEncodingSetting("auto", null)).toBe("auto");
+  });
+
+  it("falls back to the override instead of auto for unknown listing slugs", () => {
+    // 后端回显了未知 slug 时不能谎称用户选了 Auto。
+    expect(currentEncodingSetting("big5", "koi8-r")).toBe("big5");
+    expect(currentEncodingSetting("auto", "koi8-r")).toBe("auto");
   });
 });

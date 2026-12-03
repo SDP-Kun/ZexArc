@@ -5,6 +5,7 @@ import { useT } from "../i18n";
 import {
   ENCODING_OPTIONS,
   currentEncodingSetting,
+  encodingLabelKey,
 } from "../lib/encoding";
 import { useArchiveStore } from "../store/useArchiveStore";
 import { useSettingsStore } from "../store/useSettingsStore";
@@ -34,16 +35,29 @@ export function EncodingSwitcher() {
 
   const open = menu !== null;
   const hasArchive = status === "ready" && archivePath !== null;
-  // 未打开归档时显示设置里的默认值（下一个归档会用它），但不可切换。
-  const selected = hasArchive
-    ? currentEncodingSetting(encodingHint, listingEncoding)
-    : defaultEncoding;
+  // 未打开归档时显示设置默认值（下一个归档会用它）；但重开失败后进入
+  // 密码提示窗口时（status=error），pending 的覆盖才是当前真相，必须回显它，
+  // 不能退回默认值声称「Auto」。
+  const selected =
+    hasArchive || encodingHint !== "auto"
+      ? currentEncodingSetting(encodingHint, listingEncoding)
+      : defaultEncoding;
   const selectedOption =
     ENCODING_OPTIONS.find((option) => option.value === selected) ??
     ENCODING_OPTIONS[0];
+  // Auto 探测出的编码只在 Auto 是当前选择时展示：覆盖生效时列表回显的
+  // 是覆盖值，不是探测结果，不能混进 Auto 项。
+  const detectedLabelKey =
+    listingEncoding === null ? null : encodingLabelKey(listingEncoding);
+  const autoLabel =
+    selected === "auto" && listingEncoding !== null
+      ? t("encoding.autoDetected", {
+          name: detectedLabelKey === null ? listingEncoding : t(detectedLabelKey),
+        })
+      : t("encoding.auto");
 
   const items = ENCODING_OPTIONS.map((option) => ({
-    label: t(option.labelKey),
+    label: option.value === "auto" ? autoLabel : t(option.labelKey),
     checked: selected === option.value,
     onSelect: () => {
       setMenu(null);
