@@ -121,6 +121,17 @@ impl Write for SinkWriter<'_> {
     }
 }
 
+/// 规范化解密密码：`None` 与空字符串都表示未提供。
+///
+/// 各格式读取器共用：`Some("")` 必须与 `None` 同义，否则「是否提供了密码」
+/// 这一错误语义分流依据会被空字符串破坏（见 [`crate::error::ErrorKind`] 的
+/// 密码类错误决策表）。
+pub fn normalize_password(password: Option<&str>) -> Option<String> {
+    password
+        .filter(|password| !password.is_empty())
+        .map(str::to_owned)
+}
+
 /// 归档读取器。
 pub trait ArchiveReader {
     /// 设置解密密码，供后续 [`Self::read_entry`] / [`Self::stream_entries`] 使用。

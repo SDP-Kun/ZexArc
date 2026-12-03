@@ -23,7 +23,8 @@ zstd = "=0.14.5"
 # 归档会以「不支持压缩方法」失败，而不是返回 `PasswordRequired`。
 sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
 # UnRAR 引擎的 Rust 移植，只读；默认的 aws-lc 加密后端需要 C 工具链，
-# 改用纯 Rust 后端。密码支持属于后续 Wave，当前只读未加密条目。
+# 改用纯 Rust 后端。密码读取已支持（P1.2）：成员加密与头加密（-hp）
+# 都可解密；写入仍不可用（引擎与许可都不允许）。
 unrar-rs = { version = "=0.16.10", default-features = false, features = ["crypto-rust"] }
 
 [dev-dependencies]

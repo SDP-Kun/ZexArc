@@ -15,11 +15,42 @@ use zip::{HasZipMetadata, ZipArchive};
 use zex_core::encoding::{decode_name, guess_encoding, Encoding};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
-use zex_core::reader::ArchiveReader;
+use zex_core::reader::{normalize_password, ArchiveReader};
 use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
 const READ_BUFFER: usize = 64 * 1024;
+
+/// 加密条目的口令验证状态：决定「解密后完整性失败」的错误语义。
+///
+/// 完整决策表见 [`zex_core::error::ErrorKind`] 的文档；ZIP 内部的分工：
+///
+/// - [`CryptoState::PasswordVerified`]（AES，AE-1 / AE-2）：2 字节
+///   password verification value 在解密开始前就确认了密码（65535/65536
+///   置信），之后的 CRC / 解码 / auth code 失败一定是数据损坏 → `Corrupt`。
+/// - [`CryptoState::WeakPasswordCheck`]（ZipCrypto）：PKZIP 的口令检查只有
+///   约 1/256 强度，假阳性必然落到 CRC / 解码阶段，完整性失败与错密码不可
+///   区分 → `WrongPassword`（用户可重试的动作）。
+/// - [`CryptoState::Plain`]：未加密，完整性失败就是损坏 → `Corrupt`。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CryptoState {
+    /// 未加密内容。
+    Plain,
+    /// ZipCrypto：口令检查不可靠，完整性失败语义模糊。
+    WeakPasswordCheck,
+    /// AES（AE-1 / AE-2）：口令已被验证值确认，完整性失败是真损坏。
+    PasswordVerified,
+}
+
+impl CryptoState {
+    /// 解密后的完整性校验失败该报的错误类别。
+    fn integrity_failure(self) -> ErrorKind {
+        match self {
+            Self::Plain | Self::PasswordVerified => ErrorKind::Corrupt,
+            Self::WeakPasswordCheck => ErrorKind::WrongPassword,
+        }
+    }
+}
 
 /// 基于 `zip` crate 的 ZIP 读取器。
 pub struct ZipReader {
@@ -104,6 +135,30 @@ impl ZipReader {
         self.index_built = true;
         Ok(())
     }
+
+    /// 条目的口令验证状态（见 [`CryptoState`]）。
+    ///
+    /// AES（AE-1 / AE-2）条目带 AES extra data field，`zip` crate 在解密开始前
+    /// 用 2 字节 password verification value 确认密码，公开为
+    /// `get_aes_verification_key_and_salt` 的 `Some(_)`；其余加密方式是
+    /// ZipCrypto。注意 [`zip::read::ZipFile::compression`] 对 AES 条目返回的
+    /// 是**内层**压缩方法（AES extra field 解析时覆盖了 method 99），不能用来
+    /// 识别 AES。
+    fn crypto_state(&mut self, index: usize, encrypted: bool) -> Result<CryptoState, ArchiveError> {
+        if !encrypted {
+            return Ok(CryptoState::Plain);
+        }
+        let is_aes = self
+            .archive
+            .get_aes_verification_key_and_salt(index)
+            .map_err(zip_error)?
+            .is_some();
+        Ok(if is_aes {
+            CryptoState::PasswordVerified
+        } else {
+            CryptoState::WeakPasswordCheck
+        })
+    }
 }
 
 impl ArchiveReader for ZipReader {
@@ -160,19 +215,20 @@ impl ArchiveReader for ZipReader {
             );
         }
 
-        // 加密条目的一切内容读取 / 校验失败在提供密码后按 WrongPassword 上报
-        // （见 [`zip_read_error`] 与下方读循环的注释）；未加密条目保持原语义。
-        let decrypting = encrypted;
+        // 口令验证状态决定解密后完整性失败的错误类别（AES 的验证值已确认
+        // 密码 → 损坏报 Corrupt；ZipCrypto 无可靠信号 → 按 WrongPassword），
+        // 见 [`CryptoState`] 与 [`zip_read_error`]。
+        let crypto = self.crypto_state(index, encrypted)?;
         let password = self.password.clone();
         let mut file = match &password {
             Some(password) => self
                 .archive
                 .by_index_decrypt(index, password.as_bytes())
-                .map_err(|error| zip_read_error(error, decrypting))?,
+                .map_err(|error| zip_read_error(error, crypto))?,
             None => self
                 .archive
                 .by_index(index)
-                .map_err(|error| zip_read_error(error, decrypting))?,
+                .map_err(|error| zip_read_error(error, crypto))?,
         };
         let mut buffer = vec![0u8; READ_BUFFER];
         loop {
@@ -184,21 +240,16 @@ impl ArchiveReader for ZipReader {
                     // UnexpectedEof，CRC 不匹配报为 InvalidData；都表示归档
                     // 数据损坏，而不是宿主 I/O 故障。写入 `out` 的失败仍归为 Io。
                     //
-                    // 加密条目（已提供密码）的同一失败是解密结果校验不过：AES
-                    // 的验证值只有 2 字节、ZipCrypto 的口令校验约 1/256 假阳性，
-                    // CRC / 解码是最终裁决，与密文损坏不可区分。按 WrongPassword
-                    // 上报，让用户先重试密码（常见操作），而不是误报 Corrupt。
+                    // 加密条目按 [`CryptoState`] 分流：AES 的口令验证值已
+                    // 确认密码，此处失败是真损坏 → Corrupt；ZipCrypto 的口令
+                    // 检查仅约 1/256 强度，假阳性必然落在这里，与密文损坏不可
+                    // 区分 → WrongPassword（文档化的格式局限，宁可让用户重试
+                    // 密码也不误报 Corrupt）。
                     let kind = match error.kind() {
                         std::io::ErrorKind::InvalidData
                         | std::io::ErrorKind::InvalidInput
                         | std::io::ErrorKind::UnexpectedEof
-                        | std::io::ErrorKind::Other => {
-                            if decrypting {
-                                ErrorKind::WrongPassword
-                            } else {
-                                ErrorKind::Corrupt
-                            }
-                        }
+                        | std::io::ErrorKind::Other => crypto.integrity_failure(),
                         _ => ErrorKind::Io,
                     };
                     return Err(
@@ -238,13 +289,6 @@ fn io_error(error: std::io::Error) -> ArchiveError {
     ArchiveError::new(ErrorKind::Io, error.to_string())
 }
 
-/// 规范化解密密码：`None` 与空字符串都表示未提供。
-fn normalize_password(password: Option<&str>) -> Option<String> {
-    password
-        .filter(|password| !password.is_empty())
-        .map(str::to_owned)
-}
-
 /// 列表 / 查找阶段的 ZIP 错误：底层 I/O 单独归类，其余视为损坏。
 fn zip_error(error: ZipError) -> ArchiveError {
     match error {
@@ -255,16 +299,19 @@ fn zip_error(error: ZipError) -> ArchiveError {
 
 /// 读取阶段的 ZIP 错误：不受支持的特性单独归类，密码类错误按语义分流。
 ///
-/// 错误类别决策（`decrypting` = 读取的是加密条目且已提供密码）：
+/// 错误类别决策（完整决策表见 [`zex_core::error::ErrorKind`] 的文档）：
 /// - `InvalidPassword`：口令验证失败（AES 验证值或 ZipCrypto 头校验），
-///   一定是提供了错误密码 → [`ErrorKind::WrongPassword`]。
+///   一定是提供了错误密码 → [`ErrorKind::WrongPassword`]。上游已对
+///   「加密条目 + 未提供密码」短路（报 `PasswordRequired`），且未加密条目的
+///   密码会被 `zip` crate 丢弃、根本不做口令校验，因此本分支只可能出现在
+///   「加密条目 + 已提供密码」的解密上下文中，无须再看 `crypto` 状态。
 /// - `UnsupportedArchive(PASSWORD_REQUIRED)`：加密条目没带密码（`zip` crate
 ///   的固定哨兵串）→ [`ErrorKind::PasswordRequired`]。
 /// - 其余 `UnsupportedArchive`：压缩算法等特性不受支持 → [`ErrorKind::Unsupported`]。
-/// - `decrypting` 时的其他错误：解密结果的解码 / 校验失败，与密文损坏不可
-///   区分 → [`ErrorKind::WrongPassword`]（详见 [`ArchiveReader::read_entry`]）。
-/// - 未加密条目的其他错误：数据损坏 → [`ErrorKind::Corrupt`]。
-fn zip_read_error(error: ZipError, decrypting: bool) -> ArchiveError {
+/// - 其他错误按 [`CryptoState::integrity_failure`] 分流：AES 的口令验证值
+///   已确认密码 → [`ErrorKind::Corrupt`]；ZipCrypto 无可靠信号 →
+///   [`ErrorKind::WrongPassword`]；未加密 → [`ErrorKind::Corrupt`]。
+fn zip_read_error(error: ZipError, crypto: CryptoState) -> ArchiveError {
     match error {
         ZipError::Io(io) => io_error(io),
         ZipError::InvalidPassword => {
@@ -274,13 +321,6 @@ fn zip_read_error(error: ZipError, decrypting: bool) -> ArchiveError {
             ArchiveError::new(ErrorKind::PasswordRequired, detail)
         }
         ZipError::UnsupportedArchive(detail) => ArchiveError::new(ErrorKind::Unsupported, detail),
-        other => {
-            let kind = if decrypting {
-                ErrorKind::WrongPassword
-            } else {
-                ErrorKind::Corrupt
-            };
-            ArchiveError::new(kind, other.to_string())
-        }
+        other => ArchiveError::new(crypto.integrity_failure(), other.to_string()),
     }
 }

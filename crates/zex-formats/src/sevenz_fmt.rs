@@ -24,7 +24,7 @@ use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::progress::CancelToken;
-use zex_core::reader::{ArchiveReader, EntrySink, SinkWriter};
+use zex_core::reader::{normalize_password, ArchiveReader, EntrySink, SinkWriter};
 use zex_core::{Entry, MtimeKind};
 
 /// 流式读取时使用的缓冲区大小。
@@ -800,13 +800,6 @@ fn io_error(error: std::io::Error) -> ArchiveError {
     ArchiveError::new(ErrorKind::Io, error.to_string())
 }
 
-/// 规范化解密密码：`None` 与空字符串都表示未提供。
-fn normalize_password(password: Option<&str>) -> Option<String> {
-    password
-        .filter(|password| !password.is_empty())
-        .map(str::to_owned)
-}
-
 /// 把可选密码转换为依赖的 [`Password`]；未提供时是空密码。
 fn password_object(password: Option<&str>) -> Password {
     match password {
@@ -878,6 +871,15 @@ fn read_error(error: SevenZError, password_supplied: bool) -> ArchiveError {
 ///   → [`ErrorKind::PasswordRequired`]。
 ///
 /// 两种情况都绝不返回 [`ErrorKind::Corrupt`]：它们与「损坏」是互斥语义。
+/// 完整决策表见 [`zex_core::error::ErrorKind`] 的文档；7z 没有口令验证信号
+/// （SHA-256 是数据完整性校验），因此解密后的完整性失败一律按 `WrongPassword`
+/// 处理——包括「正确密码 + 密文损坏」这一格式无法区分的情形。
+///
+/// `PasswordRequired` 分支为什么不按 `password_supplied` 分流：依赖只在
+/// **空密码**遇到 AES 编码器时产生它（`decoder.rs` / `aes.rs` 的
+/// `password.is_empty()` 短路），到达这里必然 `password_supplied == false`，
+/// 无条件返回与分流结果等价；保留显式分支是为了对依赖语义变化 fail-safe
+/// （宁可报「需要密码」也不误报「密码错误」）。
 fn password_error(error: &SevenZError, password_supplied: bool) -> ArchiveError {
     let detail = error.to_string();
     match error {

@@ -32,7 +32,7 @@ use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::progress::CancelToken;
-use zex_core::reader::{ArchiveReader, EntrySink, SinkWriter};
+use zex_core::reader::{normalize_password, ArchiveReader, EntrySink, SinkWriter};
 use zex_core::{Entry, MtimeKind};
 
 /// 打开归档时缓存的条目元数据。
@@ -83,6 +83,9 @@ pub struct RarReader {
     ///
     /// 只保存在内存中、只用于解密：不持久化、不写日志、不放进错误 detail。
     password: Option<String>,
+    /// 归档是否为 RAR5：决定解密后完整性失败的错误语义，见
+    /// [`member_read_error`]。
+    rar5: bool,
     /// 打开时缓存的条目元数据，顺序与归档中的成员序号一致。
     files: Vec<RawEntry>,
     /// 规范化路径 → `files` 下标；同名条目保留第一个。
@@ -126,11 +129,15 @@ impl RarReader {
         password: Option<&str>,
     ) -> Result<Self, ArchiveError> {
         let password = normalize_password(password);
-        let file = File::open(path).map_err(io_error)?;
+        let mut file = File::open(path).map_err(io_error)?;
+        let rar5 = is_rar5(&mut file)?;
         // 头加密（-hp）归档必须带密码打开；无密码时引擎报 `EncryptedArchive`
-        // → `PasswordRequired`。成员加密的归档不受影响，密码仅用于解密成员。
+        // → `PasswordRequired`。`open_with_password` 按引擎文档同时覆盖归档头
+        // 解密与成员解密，无需再 `set_password`。成员加密的归档不受影响。
         let archive = match &password {
-            Some(password) => RarArchive::open_with_password(file, password).map_err(rar_error)?,
+            Some(password) => {
+                RarArchive::open_with_password(file, password.as_str()).map_err(rar_error)?
+            }
             None => RarArchive::open(file).map_err(rar_error)?,
         };
 
@@ -181,6 +188,7 @@ impl RarReader {
             path: path.to_path_buf(),
             encoding,
             password,
+            rar5,
             files,
             index,
         })
@@ -214,7 +222,7 @@ impl ArchiveReader for RarReader {
         };
         let raw = &self.files[position];
         // 加密成员在未提供密码时直接拒绝，避免向引擎发起没有密码的解密尝试。
-        // 提供了密码则照常解密，失败按「已提供密码」语义分流（WrongPassword）。
+        // 提供了密码则照常解密，失败按验证信号语义分流（见 [`member_read_error`]）。
         let decrypting = raw.encrypted;
         if decrypting && self.password.is_none() {
             return Err(
@@ -231,7 +239,8 @@ impl ArchiveReader for RarReader {
         // 复用；每次读取都重新打开归档。非固体归档按成员序号直接定位；
         // 固体归档中靠后的成员需要先解压并丢弃它之前的成员，代价与归档
         // 大小线性相关。头加密（-hp）归档的头解析本身需要密码，因此重开
-        // 必须走 `open_with_password`；`set_password` 只影响成员解密。
+        // 必须走 `open_with_password`；它按引擎文档同时覆盖成员解密，
+        // 无需再 `set_password`。
         let file =
             File::open(&self.path).map_err(|error| io_error(error).with_entry(path.as_str()))?;
         let mut archive = match &self.password {
@@ -240,26 +249,18 @@ impl ArchiveReader for RarReader {
             None => RarArchive::open(file)
                 .map_err(|error| rar_error(error).with_entry(path.as_str()))?,
         };
-        if let Some(password) = &self.password {
-            archive.set_password(password.clone());
-        }
-        let entry = archive
-            .by_index(position)
-            .map_err(|error| member_read_error(error, decrypting).with_entry(path.as_str()))?;
-        let written = entry
-            .copy_to(out)
-            .map_err(|error| member_read_error(error, decrypting).with_entry(path.as_str()))?;
+        let entry = archive.by_index(position).map_err(|error| {
+            member_read_error(error, decrypting, self.rar5).with_entry(path.as_str())
+        })?;
+        let written = entry.copy_to(out).map_err(|error| {
+            member_read_error(error, decrypting, self.rar5).with_entry(path.as_str())
+        })?;
 
         // 引擎默认校验 CRC；这里再核对文件头声明的大小，防止没有 CRC 的
         // 异常归档静默返回短数据。大小未知时无法核对，交由引擎的 CRC 保证。
-        // 加密成员（已提供密码）的完整性失败与错密码不可区分，按
-        // WrongPassword 上报，与其它解密失败保持一致。
+        // 加密成员的完整性失败按 [`integrity_failure_kind`] 分流。
         if let Some(expected) = raw.size.filter(|&expected| expected != written) {
-            let kind = if decrypting {
-                ErrorKind::WrongPassword
-            } else {
-                ErrorKind::Corrupt
-            };
+            let kind = integrity_failure_kind(decrypting, self.rar5);
             return Err(ArchiveError::new(
                 kind,
                 format!("entry data truncated: expected {expected} bytes, read {written}"),
@@ -289,7 +290,8 @@ impl ArchiveReader for RarReader {
         sink: &mut dyn EntrySink,
         cancel: &CancelToken,
     ) -> Result<(), ArchiveError> {
-        // 重开语义同 `read_entry`：头加密（-hp）归档的头解析需要密码。
+        // 重开语义同 `read_entry`：头加密（-hp）归档的头解析需要密码；
+        // `open_with_password` 同时覆盖成员解密，无需再 `set_password`。
         let file = File::open(&self.path).map_err(io_error)?;
         let mut archive = match &self.password {
             Some(password) => {
@@ -297,9 +299,6 @@ impl ArchiveReader for RarReader {
             }
             None => RarArchive::open(file).map_err(rar_error)?,
         };
-        if let Some(password) = &self.password {
-            archive.set_password(password.clone());
-        }
         if archive.len() != self.files.len() {
             return Err(archive_changed());
         }
@@ -315,7 +314,7 @@ impl ArchiveReader for RarReader {
 
             // 获取成员只解析句柄、不解压；先核对缓存元数据仍与文件一致。
             let member = archive.by_index(position).map_err(|error| {
-                member_read_error(error, decrypting).with_entry(entry.path.as_str())
+                member_read_error(error, decrypting, self.rar5).with_entry(entry.path.as_str())
             })?;
             let decoded = decode_entry_name(
                 &member.info().raw_name,
@@ -349,19 +348,14 @@ impl ArchiveReader for RarReader {
             drop(writer);
             write_result?;
             let written = result.map_err(|error| {
-                member_read_error(error, decrypting).with_entry(entry.path.as_str())
+                member_read_error(error, decrypting, self.rar5).with_entry(entry.path.as_str())
             })?;
 
             // 引擎默认校验 CRC；这里再核对文件头声明的大小，防止没有 CRC 的
             // 异常归档静默返回短数据。大小未知时无法核对，交由引擎的 CRC 保证。
-            // 加密成员（已提供密码）的完整性失败与错密码不可区分，按
-            // WrongPassword 上报，与其它解密失败保持一致。
+            // 加密成员的完整性失败按 [`integrity_failure_kind`] 分流。
             if let Some(expected) = raw.size.filter(|&expected| expected != written) {
-                let kind = if decrypting {
-                    ErrorKind::WrongPassword
-                } else {
-                    ErrorKind::Corrupt
-                };
+                let kind = integrity_failure_kind(decrypting, self.rar5);
                 return Err(ArchiveError::new(
                     kind,
                     format!("entry data truncated: expected {expected} bytes, read {written}"),
@@ -445,34 +439,55 @@ fn limit_error(actual: usize, max: usize, unit: &str) -> ArchiveError {
     )
 }
 
-/// 规范化解密密码：`None` 与空字符串都表示未提供。
-fn normalize_password(password: Option<&str>) -> Option<String> {
-    password
-        .filter(|password| !password.is_empty())
-        .map(str::to_owned)
+/// 读取签名判定归档是否为 RAR5，然后把文件游标放回开头。
+///
+/// RAR5 的加密成员带 password check value（WinRAR 默认写入），密码正确性在
+/// 解密前就被确认；RAR4 没有验证值，错密码只能在解密后的校验处暴露。这决定
+/// 了 [`member_read_error`] 的语义分流。
+fn is_rar5(file: &mut File) -> Result<bool, ArchiveError> {
+    use std::io::{Read, Seek};
+
+    // RAR5 签名 `Rar!\x1a\x07\x01\x00`（8 字节）；RAR4 是 `Rar!\x1a\x07\x00`。
+    const RAR5_SIGNATURE: [u8; 8] = [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00];
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::UnexpectedEof => {
+                ArchiveError::new(ErrorKind::Corrupt, "RAR file shorter than its signature")
+            }
+            _ => io_error(error),
+        })?;
+    file.seek(std::io::SeekFrom::Start(0)).map_err(io_error)?;
+    Ok(head == RAR5_SIGNATURE)
 }
 
-/// 读取 / 解压一个成员（已提供密码解密加密成员时）的错误映射。
+/// 解密后完整性校验失败（CRC / BLAKE2 / 截断）该报的错误类别。
 ///
-/// [`rar_error`] 的映射表保持原样；这里只做一处细化：**加密成员 + 已提供
-/// 密码**时的完整性校验失败（CRC / BLAKE2 不匹配）是解密结果校验不过，与
-/// 密文损坏 / 错密码不可区分（RAR4 无 password check value 时错密码正落在这
-/// 条路径），按 [`ErrorKind::WrongPassword`] 上报，与 ZIP / 7z 的解密语义
-/// 一致。RAR5 带 check value 的错密码在更早的 `WrongPassword { .. }` 处被
-/// [`rar_error`] 精确捕获，不依赖这条细化。
-fn member_read_error(error: RarError, decrypting: bool) -> ArchiveError {
-    let kind = match &error {
-        RarError::DataCrcMismatch { .. }
-        | RarError::PackedDataCrcMismatch { .. }
-        | RarError::Blake2Mismatch { .. }
-        | RarError::PackedDataBlake2Mismatch { .. }
-            if decrypting =>
-        {
-            ErrorKind::WrongPassword
+/// RAR5 的 password check value 在解密前确认密码（错密码被 [`rar_error`] 的
+/// `WrongPassword { .. }` 精确拦截），之后的完整性失败一定是数据损坏 →
+/// [`ErrorKind::Corrupt`]。RAR4 没有口令验证值，完整性失败与错密码不可区分
+/// → [`ErrorKind::WrongPassword`]（完整决策表见 [`zex_core::error::ErrorKind`]）。
+fn integrity_failure_kind(decrypting: bool, rar5: bool) -> ErrorKind {
+    if decrypting && !rar5 {
+        ErrorKind::WrongPassword
+    } else {
+        ErrorKind::Corrupt
+    }
+}
+
+/// 读取 / 解压一个成员的错误映射：[`rar_error`] 的映射表保持原样，仅把
+/// 「解密后完整性失败」按 [`integrity_failure_kind`] 细化。
+///
+/// RAR5 路径**不再**把 CRC / BLAKE2 失败改判 `WrongPassword`：password check
+/// value 已在解密前确认密码，这类失败是真损坏（此前的无条件改判会把可证明
+/// 的损坏误报成密码错误）。RAR4（无验证信号）保留 `WrongPassword` 改判。
+fn member_read_error(error: RarError, decrypting: bool, rar5: bool) -> ArchiveError {
+    match &error {
+        RarError::DataCrcMismatch { .. } | RarError::PackedDataCrcMismatch { .. } => {
+            ArchiveError::new(integrity_failure_kind(decrypting, rar5), error.to_string())
         }
-        _ => return rar_error(error),
-    };
-    ArchiveError::new(kind, error.to_string())
+        _ => rar_error(error),
+    }
 }
 
 /// UnRAR 引擎错误的统一映射。
