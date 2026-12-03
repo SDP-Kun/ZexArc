@@ -414,3 +414,120 @@ describe("password prompt when opening", () => {
     expect(screen.queryByLabelText("Password")).toBeNull();
   });
 });
+
+describe("password prompt for encrypted entries", () => {
+  it("prompts for a password on double click and opens with the right one", async () => {
+    mocks.openEntry
+      .mockRejectedValueOnce({ kind: "PasswordRequired", entry: null })
+      .mockResolvedValueOnce(undefined);
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("readme.txt"));
+
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    await waitFor(
+      () => {
+        expect(mocks.openEntry).toHaveBeenCalledWith(
+          ARCHIVE,
+          "readme.txt",
+          false,
+          "hunter2",
+        );
+      },
+      { timeout: 5000 },
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the entry prompt open with a wrong-password hint and allows retry", async () => {
+    mocks.openEntry.mockRejectedValue({ kind: "WrongPassword", entry: null });
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("readme.txt"));
+
+    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "wrong" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    expect(
+      await within(dialog).findByRole("alert", {}, { timeout: 5000 }),
+    ).toHaveTextContent("Wrong password");
+    await waitFor(
+      () => {
+        expect(mocks.openEntry).toHaveBeenCalledWith(
+          ARCHIVE,
+          "readme.txt",
+          false,
+          "wrong",
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "right" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+    await waitFor(
+      () => {
+        expect(mocks.openEntry).toHaveBeenCalledWith(
+          ARCHIVE,
+          "readme.txt",
+          false,
+          "right",
+        );
+      },
+      { timeout: 5000 },
+    );
+  });
+
+  it("prompts for a password when running an encrypted executable entry", async () => {
+    mocks.openEntry
+      .mockRejectedValueOnce({ kind: "PasswordRequired", entry: null })
+      .mockResolvedValueOnce(undefined);
+    render(<ThemeProvider><App /></ThemeProvider>);
+
+    fireEvent.doubleClick(await screen.findByText("setup.BAT"));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Extract to a temporary folder and run",
+      }),
+    );
+
+    // 密码对话框替换可执行确认框，不叠成两层模态。
+    await waitFor(
+      () => {
+        expect(
+          screen.getByRole("heading", { name: "Enter password" }),
+        ).toBeInTheDocument();
+      },
+      { timeout: 5000 },
+    );
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText("Password"), {
+      target: { value: "hunter2" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open" }));
+
+    await waitFor(
+      () => {
+        expect(mocks.openEntry).toHaveBeenCalledWith(
+          ARCHIVE,
+          "setup.BAT",
+          true,
+          "hunter2",
+        );
+      },
+      { timeout: 5000 },
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+});

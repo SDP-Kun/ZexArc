@@ -212,28 +212,45 @@ export async function openFolder(path: string): Promise<void> {
  * 解压归档内单个条目到缓存临时目录，并用系统默认程序打开。
  *
  * `allowExecute` 只在用户于确认框中选择「运行」后为 true；非可执行条目
- * 传 false，后端仍会按权威扩展名列表复核。
+ * 传 false，后端仍会按权威扩展名列表复核。`password` 用于解密加密条目，
+ * 只在内存中随本次调用传递。
  */
 export async function openEntry(
   archive: string,
   entry: string,
   allowExecute: boolean,
+  password?: string,
 ): Promise<void> {
   try {
-    await invoke("open_entry", { archive, entry, allowExecute });
+    await invoke("open_entry", {
+      archive,
+      entry,
+      allowExecute,
+      ...(password ? { password } : {}),
+    });
   } catch (error) {
     throw toArchiveError(error);
   }
 }
 
-/** 解压单个条目到 `dest`，返回落盘路径；调用方随后可用 `openPath` 打开。 */
+/**
+ * 解压单个条目到 `dest`，返回落盘路径；调用方随后可用 `openPath` 打开。
+ *
+ * `password` 用于解密加密条目，只在内存中随本次调用传递。
+ */
 export async function openEntryIn(
   archive: string,
   entry: string,
   dest: string,
+  password?: string,
 ): Promise<string> {
   try {
-    return await invoke<string>("open_entry_in", { archive, entry, dest });
+    return await invoke<string>("open_entry_in", {
+      archive,
+      entry,
+      dest,
+      ...(password ? { password } : {}),
+    });
   } catch (error) {
     throw toArchiveError(error);
   }

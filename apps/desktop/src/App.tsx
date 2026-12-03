@@ -42,6 +42,57 @@ function baseName(path: string | null): string {
   return index >= 0 ? normalized.slice(index + 1) : normalized;
 }
 
+/**
+ * 判断错误是否值得再要一次密码（重试表：`PasswordRequired` /
+ * `WrongPassword` 允许带密码重试；`Corrupt` 等一律不给密码框）。
+ */
+function passwordRetryKind(
+  dto: ArchiveErrorDto,
+): "PasswordRequired" | "WrongPassword" | null {
+  if (dto.kind === "PasswordRequired" || dto.kind === "WrongPassword") {
+    return dto.kind;
+  }
+  return null;
+}
+
+/** 加密条目打开失败后的密码重试请求；`retry` 带密码重放失败的命令。 */
+interface EntryPasswordPrompt {
+  error: "PasswordRequired" | "WrongPassword";
+  /** 归档文件名，仅用于展示。 */
+  archiveName: string;
+  retry: (password: string) => Promise<void>;
+}
+
+/**
+ * 调用 `open_entry`；未提供密码时不携带该参数（省略即未提供），
+ * `undefined` 不混入命令调用的参数列表。
+ */
+function openEntryWith(
+  archive: string,
+  entryPath: string,
+  allowExecute: boolean,
+  password?: string,
+): Promise<void> {
+  return password === undefined
+    ? openEntry(archive, entryPath, allowExecute)
+    : openEntry(archive, entryPath, allowExecute, password);
+}
+
+/**
+ * 调用 `open_entry_in`；未提供密码时不携带该参数（省略即未提供），
+ * `undefined` 不混入命令调用的参数列表。
+ */
+function openEntryInWith(
+  archive: string,
+  entryPath: string,
+  dest: string,
+  password?: string,
+): Promise<string> {
+  return password === undefined
+    ? openEntryIn(archive, entryPath, dest)
+    : openEntryIn(archive, entryPath, dest, password);
+}
+
 export default function App() {
   const t = useT();
   const entries = useArchiveStore((state) => state.entries);
@@ -71,6 +122,9 @@ export default function App() {
   } | null>(null);
   /** 非可执行条目打开失败时显示的错误 toast。 */
   const [openError, setOpenError] = useState<ArchiveErrorDto | null>(null);
+  /** 加密条目打开失败后的密码重试请求；`null` 表示没有待输入的密码。 */
+  const [entryPasswordPrompt, setEntryPasswordPrompt] =
+    useState<EntryPasswordPrompt | null>(null);
   /** 可执行条目的解压 / 打开命令是否在途（即使对话框因换包被清掉也保留）。 */
   const [executableBusy, setExecutableBusy] = useState(false);
   /** 同步守卫：状态更新前的重复点击也不能再次发命令。 */
@@ -90,6 +144,7 @@ export default function App() {
   useEffect(() => {
     setPendingExecutable(null);
     setOpenError(null);
+    setEntryPasswordPrompt(null);
   }, [archivePath]);
 
   // 拖入窗口的 .zip / .tar 直接打开；其他文件忽略。
@@ -164,8 +219,8 @@ export default function App() {
     }
   };
 
-  /** 解压到缓存临时目录并用系统默认程序打开。 */
-  const runInTemp = async () => {
+  /** 解压到缓存临时目录并用系统默认程序打开；密码类失败转入密码提示。 */
+  const runInTemp = async (password?: string) => {
     if (pendingExecutable === null || openingExecutableRef.current) {
       return;
     }
@@ -176,20 +231,31 @@ export default function App() {
       current === null ? null : { ...current, error: null, busy: true },
     );
     try {
-      await openEntry(
+      await openEntryWith(
         pendingExecutable.archivePath,
         pendingExecutable.entry.path,
         true,
+        password,
       );
       setPendingExecutable(null);
+      setEntryPasswordPrompt(null);
     } catch (openError) {
+      const dto = toArchiveErrorDto(openError);
+      const retryable = passwordRetryKind(dto);
+      if (retryable !== null) {
+        setEntryPasswordPrompt({
+          error: retryable,
+          archiveName: baseName(pendingExecutable.archivePath),
+          retry: (next) => runInTemp(next),
+        });
+      }
       setPendingExecutable((current) =>
         current === null
           ? null
           : {
               ...current,
               busy: false,
-              error: toArchiveErrorDto(openError),
+              error: retryable === null ? dto : null,
             },
       );
     } finally {
@@ -217,13 +283,7 @@ export default function App() {
         );
         return;
       }
-      const path = await openEntryIn(
-        pendingExecutable.archivePath,
-        pendingExecutable.entry.path,
-        dest,
-      );
-      await openPath(path);
-      setPendingExecutable(null);
+      await openExecutableIn(dest);
     } catch (openError) {
       setPendingExecutable((current) =>
         current === null
@@ -240,11 +300,77 @@ export default function App() {
     }
   };
 
+  /**
+   * 解压单条到 `dest` 并打开落盘文件；密码类失败转入密码提示，重试时
+   * 只重放解压命令（不再询问目录）。
+   */
+  const openExecutableIn = async (dest: string, password?: string) => {
+    if (pendingExecutable === null) {
+      return;
+    }
+    try {
+      const path = await openEntryInWith(
+        pendingExecutable.archivePath,
+        pendingExecutable.entry.path,
+        dest,
+        password,
+      );
+      await openPath(path);
+      setPendingExecutable(null);
+      setEntryPasswordPrompt(null);
+    } catch (openError) {
+      const dto = toArchiveErrorDto(openError);
+      const retryable = passwordRetryKind(dto);
+      if (retryable !== null) {
+        setEntryPasswordPrompt({
+          error: retryable,
+          archiveName: baseName(pendingExecutable.archivePath),
+          retry: (next) => openExecutableIn(dest, next),
+        });
+      }
+      setPendingExecutable((current) =>
+        current === null
+          ? null
+          : {
+              ...current,
+              busy: false,
+              error: retryable === null ? dto : null,
+            },
+      );
+    }
+  };
+
   const cancelExecutable = () => {
     if (openingExecutableRef.current) {
       return;
     }
     setPendingExecutable(null);
+  };
+
+  /** 打开非可执行条目；密码类失败转入密码提示，重试带密码重放。 */
+  const openPlainEntry = async (entry: Entry, password?: string) => {
+    if (archivePath === null) {
+      return;
+    }
+    try {
+      await openEntryWith(archivePath, entry.path, false, password);
+      setOpenError(null);
+      setEntryPasswordPrompt(null);
+    } catch (openError) {
+      const dto = toArchiveErrorDto(openError);
+      const retryable = passwordRetryKind(dto);
+      if (retryable !== null) {
+        setEntryPasswordPrompt({
+          error: retryable,
+          archiveName: baseName(archivePath),
+          retry: (next) => openPlainEntry(entry, next),
+        });
+        return;
+      }
+      console.error("zex-arch: failed to open entry", entry.path, dto);
+      setEntryPasswordPrompt(null);
+      setOpenError(dto);
+    }
   };
 
   const handleOpenEntry = (entry: Entry) => {
@@ -263,13 +389,7 @@ export default function App() {
       return;
     }
 
-    void openEntry(archivePath, entry.path, false)
-      .then(() => setOpenError(null))
-      .catch((openError: unknown) => {
-        const dto = toArchiveErrorDto(openError);
-        console.error("zex-arch: failed to open entry", entry.path, dto);
-        setOpenError(dto);
-      });
+    void openPlainEntry(entry);
   };
 
   return (
@@ -332,7 +452,7 @@ export default function App() {
           onCancel={dismissPasswordPrompt}
         />
       )}
-      {pendingExecutable !== null && (
+      {pendingExecutable !== null && entryPasswordPrompt === null && (
         <OpenExecutableDialog
           archiveName={pendingExecutable.archiveName}
           entryPath={pendingExecutable.entry.path}
@@ -341,6 +461,16 @@ export default function App() {
           onRunInTemp={() => void runInTemp()}
           onRunInFolder={() => void runInFolder()}
           onCancel={cancelExecutable}
+        />
+      )}
+      {entryPasswordPrompt !== null && (
+        <PasswordDialog
+          archiveName={entryPasswordPrompt.archiveName}
+          error={entryPasswordPrompt.error}
+          onSubmit={(password) => {
+            void entryPasswordPrompt.retry(password);
+          }}
+          onCancel={() => setEntryPasswordPrompt(null)}
         />
       )}
       {openError !== null && (
