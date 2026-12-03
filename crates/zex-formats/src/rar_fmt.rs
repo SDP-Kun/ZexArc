@@ -9,7 +9,9 @@
 //! RAR5 的文件名按规范是 UTF-8。RAR4 的旧式名称可能是 OEM/ANSI 单字节
 //! 编码（如 GBK、CP437），引擎按 UTF-8 前缀解码时会截断甚至得到空串；
 //! 因此打开归档时先用 `MemberInfo::raw_name_bytes` 收集原始字节，按 ZIP /
-//! TAR 的同一套 [`guess_encoding`] / [`decode_name`] 逻辑解码。RAR4 的可选
+//! TAR 的同一套
+//! [`guess_encoding`](zex_core::encoding::guess_encoding) / [`decode_name`]
+//! 逻辑解码。RAR4 的可选
 //! Unicode 名称使用 NUL 分隔的压缩 Unicode 数据，已由引擎正确解码，仍直接
 //! 使用引擎给出的 `String`。
 //!
@@ -27,7 +29,7 @@ use std::time::UNIX_EPOCH;
 
 use unrar_rs::{MemberInfo, RarArchive, RarError};
 
-use zex_core::encoding::{decode_name, guess_encoding, Encoding};
+use zex_core::encoding::{decode_name, Encoding, EncodingHint};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
@@ -128,6 +130,22 @@ impl RarReader {
         limits: &Limits,
         password: Option<&str>,
     ) -> Result<Self, ArchiveError> {
+        Self::open_with_encoding(path, limits, password, EncodingHint::Auto)
+    }
+
+    /// 用解密密码、资源限额与文件名编码覆盖打开一个 RAR 文件。
+    ///
+    /// `encoding` 为 [`EncodingHint::Fixed`] 时跳过编码探测、直接用指定
+    /// 编码解码旧式单字节名称的原始字节；RAR5 UTF-8 / RAR4 Unicode 名称
+    /// 仍使用引擎已解码的结果（见 [`decode_entry_name`]）。
+    /// [`EncodingHint::Auto`] 与 [`Self::open_with_limits_and_password`]
+    /// 行为一致。
+    pub fn open_with_encoding(
+        path: &Path,
+        limits: &Limits,
+        password: Option<&str>,
+        encoding: EncodingHint,
+    ) -> Result<Self, ArchiveError> {
         let password = normalize_password(password);
         let rar5 = {
             let mut file = File::open(path).map_err(io_error)?;
@@ -160,12 +178,15 @@ impl RarReader {
             }
             members.push(member);
         }
-        let encoding = detect_encoding(&members);
+        let name_encoding = detect_encoding(&members, encoding);
         let mut files = Vec::with_capacity(members.len());
         let mut index = HashMap::with_capacity(members.len());
         for (position, member) in members.into_iter().enumerate() {
-            let name =
-                decode_entry_name(&member.raw_name, member.raw_name_bytes.as_deref(), encoding);
+            let name = decode_entry_name(
+                &member.raw_name,
+                member.raw_name_bytes.as_deref(),
+                name_encoding,
+            );
             // 路径校验留给 `entries()`：与其它 reader 一致，遇到第一条不
             // 安全路径时让整个列表失败，而不是拒绝打开归档。
             if let Ok(parsed) = ArcPath::parse(&name) {
@@ -183,7 +204,7 @@ impl RarReader {
 
         Ok(Self {
             path: path.to_path_buf(),
-            encoding,
+            encoding: name_encoding,
             password,
             rar5,
             files,
@@ -191,10 +212,10 @@ impl RarReader {
         })
     }
 
-    /// 返回打开时探测到的文件名编码。
+    /// 返回打开时使用的文件名编码（覆盖时即覆盖值）。
     ///
-    /// RAR5 名称是 UTF-8，通常报告 [`Encoding::Utf8`]；RAR4 旧式单字节
-    /// 名称按原始字节探测，可能报告 GBK、Big5、Shift_JIS 或 CP437。
+    /// RAR5 名称是 UTF-8，未覆盖时通常报告 [`Encoding::Utf8`]；RAR4 旧式
+    /// 单字节名称按原始字节解析，可能报告 GBK、Big5、Shift_JIS 或 CP437。
     pub fn detected_encoding(&self) -> Encoding {
         self.encoding
     }
@@ -361,13 +382,14 @@ fn archive_changed() -> ArchiveError {
     ArchiveError::new(ErrorKind::Corrupt, "archive changed since it was opened")
 }
 
-/// 对整个归档的文件名做一次编码探测。
+/// 解析整个归档文件名使用的编码。
 ///
-/// RAR5 的原始名称是 UTF-8，`guess_encoding` 会直接返回 UTF-8。RAR4 旧式
-/// 单字节名称使用原始 header 字节参与探测，与 ZIP / TAR 的做法一致。
-fn detect_encoding(members: &[MemberInfo]) -> Encoding {
+/// [`EncodingHint::Fixed`] 覆盖时直接采用指定编码；未覆盖时 RAR5 的原始
+/// 名称是 UTF-8，`guess_encoding` 会直接返回 UTF-8。RAR4 旧式单字节名称
+/// 使用原始 header 字节参与探测，与 ZIP / TAR 的做法一致。
+fn detect_encoding(members: &[MemberInfo], hint: EncodingHint) -> Encoding {
     let names: Vec<Vec<u8>> = members.iter().map(encoding_sample).collect();
-    guess_encoding(&names, false).0
+    hint.resolve(&names, false).0
 }
 
 /// 选取参与编码探测的原始名称字节。
@@ -608,7 +630,7 @@ mod tests {
     fn decodes_legacy_rar4_gbk_name_bytes() {
         let raw = encoding_rs::GBK.encode("会议记录.txt").0.into_owned();
         assert!(std::str::from_utf8(&raw).is_err(), "fixture must be GBK");
-        let (encoding, _) = guess_encoding(std::slice::from_ref(&raw), false);
+        let (encoding, _) = zex_core::encoding::guess_encoding(std::slice::from_ref(&raw), false);
         assert_eq!(encoding, Encoding::Gbk);
 
         // 引擎按 UTF-8 解码旧式名称时会得到空串。

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use zex_core::detect::{detect, Format};
-use zex_core::encoding::{decode_name, guess_encoding, Encoding};
+use zex_core::encoding::{decode_name, Encoding, EncodingHint};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
@@ -150,6 +150,20 @@ impl CompressedReader {
     /// 的解压量以 `limits.max_total_bytes` 为上限，绝不超出调用方预算；
     /// 校验无法完成时大小退化为未知。
     pub fn open_with_limits(path: &Path, limits: &Limits) -> Result<Self, ArchiveError> {
+        Self::open_with_encoding(path, limits, EncodingHint::Auto)
+    }
+
+    /// 用资源限额与文件名编码覆盖打开一个压缩容器。
+    ///
+    /// `encoding` 为 [`EncodingHint::Fixed`] 时跳过 TAR 链的编码探测、直接
+    /// 用指定编码解码内层原始文件名字节；单文件模式的条目名来自宿主文件
+    /// 系统，覆盖只对该名称做单字节重解读（见 [`EncodingHint::redecode`]）。
+    /// [`EncodingHint::Auto`] 与 [`Self::open_with_limits`] 行为一致。
+    pub fn open_with_encoding(
+        path: &Path,
+        limits: &Limits,
+        encoding: EncodingHint,
+    ) -> Result<Self, ArchiveError> {
         let source = File::open(path).map_err(io_error)?;
         // 单文件模式的 `compressed` 就是源文件长度；从同一个句柄取，避免二次
         // 打开产生 TOCTOU 窗口。
@@ -176,17 +190,24 @@ impl CompressedReader {
             sniff.get(TAR_MAGIC_OFFSET..TAR_MAGIC_OFFSET + TAR_MAGIC.len()) == Some(TAR_MAGIC);
 
         if is_tar {
-            let (entries, encoding) = scan_tar(path, codec, limits)?;
+            let (entries, name_encoding) = scan_tar(path, codec, limits, encoding)?;
             Ok(Self {
                 path: path.to_path_buf(),
                 codec,
                 is_tar,
-                encoding,
+                encoding: name_encoding,
                 entries,
             })
         } else {
+            // 单文件模式的条目名来自宿主文件系统，没有归档内原始字节；覆盖
+            // 只做单字节重解读，编码报告与解析保持一致。
+            let name = encoding.redecode(&single_entry_name(path)?);
+            let name_encoding = encoding.resolve(&[name.as_bytes().to_vec()], false).0;
             let entry = Entry {
-                path: single_entry_name(path)?,
+                path: ArcPath::parse(&name).map_err(|error| {
+                    ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
+                        .with_entry(name.clone())
+                })?,
                 // 只做廉价的头部 / 尾部探测，且校验解压量受 `limits` 约束；
                 // 读不到或未验证就是未知，实际字节数仍由解包层按写入量统计
                 // 并核对限额。
@@ -203,16 +224,16 @@ impl CompressedReader {
                 path: path.to_path_buf(),
                 codec,
                 is_tar,
-                encoding: Encoding::Utf8,
+                encoding: name_encoding,
                 entries: vec![entry],
             })
         }
     }
 
-    /// 返回打开时探测到的文件名编码。
+    /// 返回打开时使用的文件名编码（覆盖时即覆盖值）。
     ///
-    /// 单文件模式的条目名来自宿主文件系统，固定返回 [`Encoding::Utf8`]；
-    /// TAR 链按内层原始文件名字节探测。
+    /// 单文件模式的条目名来自宿主文件系统，未覆盖时固定返回
+    /// [`Encoding::Utf8`]；TAR 链按内层原始文件名字节解析。
     pub fn detected_encoding(&self) -> Encoding {
         self.encoding
     }
@@ -374,11 +395,12 @@ impl ArchiveReader for CompressedReader {
     }
 }
 
-/// 扫描压缩 TAR 链，缓存条目并探测内层文件名编码。
+/// 扫描压缩 TAR 链，缓存条目并解析内层文件名编码。
 fn scan_tar(
     path: &Path,
     codec: Codec,
     limits: &Limits,
+    hint: EncodingHint,
 ) -> Result<(Vec<Entry>, Encoding), ArchiveError> {
     /// 扫描阶段暂存的原始条目信息，等编码确定后再解码路径。
     struct RawEntry {
@@ -419,7 +441,7 @@ fn scan_tar(
         });
     }
 
-    let encoding = guess_encoding(&names, false).0;
+    let encoding = hint.resolve(&names, false).0;
     let mut entries = Vec::with_capacity(raw_entries.len());
     for raw in raw_entries {
         let decoded = decode_name(&raw.path, encoding);
@@ -689,15 +711,13 @@ fn probe_zstd_content_size(path: &Path) -> Option<u64> {
 }
 
 /// 单文件条目的名字：去掉压缩扩展名后的归档文件名。
-fn single_entry_name(path: &Path) -> Result<ArcPath, ArchiveError> {
+///
+/// 只返回原始名称字符串；编码覆盖的重解读与 [`ArcPath`] 校验由调用方完成。
+fn single_entry_name(path: &Path) -> Result<String, ArchiveError> {
     let stem = path
         .file_stem()
         .ok_or_else(|| ArchiveError::new(ErrorKind::Corrupt, "compressed file has no file stem"))?;
-    let name = stem.to_string_lossy();
-    ArcPath::parse(&name).map_err(|error| {
-        ArchiveError::new(ErrorKind::UnsafePath, format!("path rejected: {error:?}"))
-            .with_entry(name.into_owned())
-    })
+    Ok(stem.to_string_lossy().into_owned())
 }
 
 /// 判断解码后的路径是否只由 `.` 与分隔符组成，即归档根目录的标记。

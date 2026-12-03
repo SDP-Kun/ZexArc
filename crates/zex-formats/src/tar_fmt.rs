@@ -15,7 +15,7 @@ use std::path::Path;
 
 use tar::EntryType;
 
-use zex_core::encoding::{decode_name, guess_encoding, Encoding};
+use zex_core::encoding::{decode_name, Encoding, EncodingHint};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
 use zex_core::progress::CancelToken;
@@ -49,21 +49,31 @@ pub struct TarReader {
 impl TarReader {
     /// 打开一个 TAR 文件。
     ///
-    /// 打开时完成文件名编码探测，因此 [`Self::detected_encoding`] 在任何
-    /// `entries` 调用之前即可使用。`tar` crate 报告的解析 / 截断错误一律视为
-    /// [`ErrorKind::Corrupt`]，文件系统 I/O 错误视为 [`ErrorKind::Io`]。
+    /// 打开时完成文件名编码解析（未覆盖时是探测），因此
+    /// [`Self::detected_encoding`] 在任何 `entries` 调用之前即可使用。`tar`
+    /// crate 报告的解析 / 截断错误一律视为 [`ErrorKind::Corrupt`]，文件系统
+    /// I/O 错误视为 [`ErrorKind::Io`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
+        Self::open_with_encoding(path, EncodingHint::Auto)
+    }
+
+    /// 用文件名编码覆盖打开一个 TAR 文件。
+    ///
+    /// `encoding` 为 [`EncodingHint::Fixed`] 时跳过编码探测、直接用指定
+    /// 编码解码原始文件名字节；[`EncodingHint::Auto`] 与 [`Self::open`]
+    /// 行为一致。
+    pub fn open_with_encoding(path: &Path, encoding: EncodingHint) -> Result<Self, ArchiveError> {
         let mut file = File::open(path).map_err(io_error)?;
-        let encoding = detect_encoding(&mut file)?;
+        let name_encoding = detect_encoding(&mut file, encoding)?;
         Ok(Self {
             file,
-            encoding,
+            encoding: name_encoding,
             index: HashMap::new(),
             index_built: false,
         })
     }
 
-    /// 返回打开时探测到的文件名编码。
+    /// 返回打开时使用的文件名编码（覆盖时即覆盖值）。
     pub fn detected_encoding(&self) -> Encoding {
         self.encoding
     }
@@ -382,11 +392,13 @@ fn is_root_marker(path: &str) -> bool {
         .all(|segment| segment.is_empty() || segment == ".")
 }
 
-/// 探测整批文件名的编码。
+/// 解析整批文件名使用的编码。
 ///
-/// TAR 没有 UTF-8 标志，一律让 [`guess_encoding`] 仅凭原始字节作确定性判断；
-/// 全部为 ASCII 时即得到 [`Encoding::Utf8`]。
-fn detect_encoding(file: &mut File) -> Result<Encoding, ArchiveError> {
+/// [`EncodingHint::Fixed`] 覆盖时直接采用指定编码；未覆盖时 TAR 没有
+/// UTF-8 标志，一律让
+/// [`guess_encoding`](zex_core::encoding::guess_encoding) 仅凭原始字节作
+/// 确定性判断；全部为 ASCII 时即得到 [`Encoding::Utf8`]。
+fn detect_encoding(file: &mut File, hint: EncodingHint) -> Result<Encoding, ArchiveError> {
     file.seek(SeekFrom::Start(0)).map_err(io_error)?;
     let mut archive = tar::Archive::new(file);
     let mut names = Vec::new();
@@ -394,7 +406,7 @@ fn detect_encoding(file: &mut File) -> Result<Encoding, ArchiveError> {
         let entry = entry.map_err(tar_error)?;
         names.push(entry.path_bytes().into_owned());
     }
-    Ok(guess_encoding(&names, false).0)
+    Ok(hint.resolve(&names, false).0)
 }
 
 /// 底层 I/O 错误。

@@ -12,7 +12,7 @@ use std::path::Path;
 use zip::result::ZipError;
 use zip::{HasZipMetadata, ZipArchive};
 
-use zex_core::encoding::{decode_name, guess_encoding, Encoding};
+use zex_core::encoding::{decode_name, Encoding, EncodingHint};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
 use zex_core::reader::{normalize_password, ArchiveReader};
@@ -72,9 +72,10 @@ pub struct ZipReader {
 impl ZipReader {
     /// 打开一个 ZIP 文件。
     ///
-    /// 打开时完成文件名编码探测，因此 [`Self::detected_encoding`] 在任何
-    /// `entries` 调用之前即可使用。`zip` crate 报告的打开错误一律视为
-    /// [`ErrorKind::Corrupt`]，文件系统 I/O 错误视为 [`ErrorKind::Io`]。
+    /// 打开时完成文件名编码解析（未覆盖时是探测），因此
+    /// [`Self::detected_encoding`] 在任何 `entries` 调用之前即可使用。`zip`
+    /// crate 报告的打开错误一律视为 [`ErrorKind::Corrupt`]，文件系统 I/O
+    /// 错误视为 [`ErrorKind::Io`]。
     pub fn open(path: &Path) -> Result<Self, ArchiveError> {
         Self::open_with_password(path, None)
     }
@@ -84,20 +85,33 @@ impl ZipReader {
     /// ZIP 的中央目录不加密，打开 / 列表永远不需要密码；密码只在读取
     /// 加密条目时使用。`None` 与空字符串都按未提供处理。
     pub fn open_with_password(path: &Path, password: Option<&str>) -> Result<Self, ArchiveError> {
+        Self::open_with_encoding(path, password, EncodingHint::Auto)
+    }
+
+    /// 用解密密码与文件名编码覆盖打开一个 ZIP 文件。
+    ///
+    /// `encoding` 为 [`EncodingHint::Fixed`] 时跳过编码探测、直接用指定
+    /// 编码解码中央目录里的原始文件名字节（用户手动覆盖乱码包）；
+    /// [`EncodingHint::Auto`] 与 [`Self::open_with_password`] 行为一致。
+    pub fn open_with_encoding(
+        path: &Path,
+        password: Option<&str>,
+        encoding: EncodingHint,
+    ) -> Result<Self, ArchiveError> {
         let file = File::open(path).map_err(io_error)?;
         let mut archive = ZipArchive::new(file)
             .map_err(|err| ArchiveError::new(ErrorKind::Corrupt, err.to_string()))?;
-        let encoding = detect_encoding(&mut archive)?;
+        let name_encoding = detect_encoding(&mut archive, encoding)?;
         Ok(Self {
             archive,
-            encoding,
+            encoding: name_encoding,
             password: normalize_password(password),
             index: HashMap::new(),
             index_built: false,
         })
     }
 
-    /// 返回打开时探测到的文件名编码。
+    /// 返回打开时使用的文件名编码（覆盖时即覆盖值）。
     pub fn detected_encoding(&self) -> Encoding {
         self.encoding
     }
@@ -268,11 +282,16 @@ impl ArchiveReader for ZipReader {
     }
 }
 
-/// 探测整批文件名的编码。
+/// 解析整批文件名使用的编码。
 ///
-/// 只要任一中央目录条目置位了 EFS（UTF-8）标志，就把该提示传给
-/// [`guess_encoding`]；否则让它仅凭原始字节作确定性判断。
-fn detect_encoding(archive: &mut ZipArchive<File>) -> Result<Encoding, ArchiveError> {
+/// [`EncodingHint::Fixed`] 覆盖时直接采用指定编码；未覆盖时只要任一中央
+/// 目录条目置位了 EFS（UTF-8）标志，就把该提示传给
+/// [`guess_encoding`](zex_core::encoding::guess_encoding)；
+/// 否则让它仅凭原始字节作确定性判断。
+fn detect_encoding(
+    archive: &mut ZipArchive<File>,
+    hint: EncodingHint,
+) -> Result<Encoding, ArchiveError> {
     let mut names = Vec::with_capacity(archive.len());
     let mut any_utf8_flag = false;
     for index in 0..archive.len() {
@@ -282,7 +301,7 @@ fn detect_encoding(archive: &mut ZipArchive<File>) -> Result<Encoding, ArchiveEr
         names.push(file.name_raw().to_vec());
         any_utf8_flag |= file.get_metadata().is_utf8;
     }
-    Ok(guess_encoding(&names, any_utf8_flag).0)
+    Ok(hint.resolve(&names, any_utf8_flag).0)
 }
 
 fn io_error(error: std::io::Error) -> ArchiveError {

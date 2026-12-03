@@ -7,7 +7,8 @@
 //! （头部解析仍需扫描一次元数据）。
 //!
 //! 7z 文件名一律以 UTF-16 存储，库返回的 `String` 已经完成解码，因此
-//! [`guess_encoding`] 看到的始终是合法 UTF-8，[`SevenZReader::detected_encoding`]
+//! [`guess_encoding`](zex_core::encoding::guess_encoding) 看到的始终是合法
+//! UTF-8，[`SevenZReader::detected_encoding`]
 //! 固定返回 [`Encoding::Utf8`]。
 
 use std::collections::{HashMap, HashSet};
@@ -19,7 +20,7 @@ use sevenz_rust2::{
     Archive, ArchiveEntry, BlockDecoder, EncoderMethod, Error as SevenZError, NtTime, Password,
 };
 
-use zex_core::encoding::{guess_encoding, Encoding};
+use zex_core::encoding::{redecode_name, Encoding, EncodingHint};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
@@ -146,6 +147,22 @@ impl SevenZReader {
         limits: &Limits,
         password: Option<&str>,
     ) -> Result<Self, ArchiveError> {
+        Self::open_with_encoding(path, limits, password, EncodingHint::Auto)
+    }
+
+    /// 用解密密码、资源限额与文件名编码覆盖打开一个 7z 文件。
+    ///
+    /// 7z 名称以 UTF-16 存储、由库解码成 Unicode，没有可直接解码的原始
+    /// 字节；[`EncodingHint::Fixed`] 覆盖按 [`EncodingHint::redecode`] 对
+    /// 名称做单字节重解读（修复逐字节提升产生的乱码），
+    /// [`EncodingHint::Auto`] 与 [`Self::open_with_limits_and_password`]
+    /// 行为一致。
+    pub fn open_with_encoding(
+        path: &Path,
+        limits: &Limits,
+        password: Option<&str>,
+        encoding: EncodingHint,
+    ) -> Result<Self, ArchiveError> {
         let password = normalize_password(password);
         let (_source, metadata) = open_archive(path, password.as_deref())?;
         if metadata.files.len() > limits.max_entries {
@@ -172,15 +189,16 @@ impl SevenZReader {
         let mut files = Vec::with_capacity(metadata.files.len());
         let mut index = HashMap::with_capacity(metadata.files.len());
         for (position, file) in metadata.files.iter().enumerate() {
-            names.push(file.name().as_bytes().to_vec());
+            let name = encoding.redecode(file.name());
+            names.push(name.as_bytes().to_vec());
             let block = block_index(&metadata, position);
             let encrypted = is_encrypted(&metadata, block, file);
             let single_substream = block.is_some_and(|index| substreams.get(index) == Some(&1));
-            if let Ok(path) = ArcPath::parse(file.name()) {
+            if let Ok(path) = ArcPath::parse(&name) {
                 index.entry(path).or_insert(files.len());
             }
             files.push(RawEntry {
-                name: file.name().to_string(),
+                name,
                 size: file.size(),
                 compressed: single_substream.then_some(file.compressed_size),
                 mtime: file
@@ -193,21 +211,21 @@ impl SevenZReader {
             });
         }
 
-        // 7z 的名称来自 UTF-16，转换后必然是正确的 UTF-8；这里仍走统一的
-        // 探测入口，保持各格式的编码报告语义一致。
-        let encoding = guess_encoding(&names, false).0;
+        // 未覆盖时 7z 的名称来自 UTF-16，转换后必然是正确的 UTF-8；这里仍
+        // 走统一的解析入口，保持各格式的编码报告语义一致。覆盖时即覆盖值。
+        let name_encoding = encoding.resolve(&names, false).0;
         Ok(Self {
             path: path.to_path_buf(),
-            encoding,
+            encoding: name_encoding,
             password,
             files,
             index,
         })
     }
 
-    /// 返回打开时探测到的文件名编码。
+    /// 返回打开时使用的文件名编码（覆盖时即覆盖值）。
     ///
-    /// 7z 文件名以 UTF-16 存储且由库解码，因此恒为 [`Encoding::Utf8`]。
+    /// 未覆盖时 7z 文件名以 UTF-16 存储且由库解码，恒为 [`Encoding::Utf8`]。
     pub fn detected_encoding(&self) -> Encoding {
         self.encoding
     }
@@ -272,14 +290,16 @@ impl ArchiveReader for SevenZReader {
         let mut expected = 0u64;
         let mut written = 0u64;
         let mut failure: Option<ArchiveError> = None;
+        let name_encoding = self.encoding;
         decoder
             .for_each_entries(&mut |entry, reader| {
                 if matched || failure.is_some() {
                     // 命中目标或已经失败后立即停止当前块。
                     return Ok(false);
                 }
+                let decoded_name = redecode_name(entry.name(), name_encoding);
                 let is_match =
-                    ArcPath::parse(entry.name()).is_ok_and(|candidate| &candidate == path);
+                    ArcPath::parse(&decoded_name).is_ok_and(|candidate| &candidate == path);
                 if !is_match {
                     // 固体块内不能跳过前序条目，必须排空以推进共享解码流。
                     return match std::io::copy(reader, &mut std::io::sink()) {
@@ -463,7 +483,7 @@ impl ArchiveReader for SevenZReader {
                         }
 
                         let raw = &self.files[current];
-                        if decoded.name() != raw.name {
+                        if redecode_name(decoded.name(), self.encoding) != raw.name {
                             failure = Some(archive_changed().with_entry(raw.name.clone()));
                             return Ok(false);
                         }
