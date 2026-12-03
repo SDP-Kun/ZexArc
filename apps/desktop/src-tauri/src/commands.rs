@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Emitter, Manager};
+use zex_core::encoding::EncodingHint;
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::extract::{allow_long_path, extract, ConflictPolicy, ExtractOptions, ExtractReport};
 use zex_core::limits::Limits;
@@ -132,6 +133,13 @@ pub struct ExtractRequest {
     /// 密码只在内存中传递给解密器：不持久化、不写日志、不进错误 detail。
     #[serde(default)]
     pub password: Option<String>,
+    /// 文件名编码覆盖标识；`None` 或 `"auto"` 表示自动探测。
+    ///
+    /// 取值同 [`service::parse_encoding_slug`]：`"utf-8"` / `"gbk"` /
+    /// `"big5"` / `"shift-jis"` / `"cp437"`。列表与解压使用同一覆盖，
+    /// 保证落盘文件名与列表一致。
+    #[serde(default)]
+    pub encoding: Option<String>,
     /// 前端生成的任务 id；取消时用它匹配，防止迟到的取消命中新任务。
     #[serde(default)]
     pub task_id: u64,
@@ -145,6 +153,7 @@ impl std::fmt::Debug for ExtractRequest {
             .field("conflict", &self.conflict)
             .field("entries", &self.entries)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("encoding", &self.encoding)
             .field("task_id", &self.task_id)
             .finish()
     }
@@ -153,13 +162,18 @@ impl std::fmt::Debug for ExtractRequest {
 /// 列出归档条目。
 ///
 /// `password` 用于解密头加密（7z `-mhe` / RAR `-hp`）归档；内容加密的归档
-/// 不带密码也能列出条目。
+/// 不带密码也能列出条目。`encoding` 是文件名编码覆盖标识（`None` / `"auto"`
+/// 表示自动探测，见 [`service::parse_encoding_slug`]）；
+/// [`ArchiveListing::encoding`] 报告实际使用的编码，便于 UI 回显。
 #[tauri::command]
 pub fn list_entries(
     path: String,
     password: Option<String>,
+    encoding: Option<String>,
 ) -> Result<ArchiveListing, ArchiveErrorDto> {
-    service::list(Path::new(&path), password.as_deref()).map_err(ArchiveErrorDto::from)
+    let hint = service::parse_encoding_slug(encoding.as_deref()).map_err(ArchiveErrorDto::from)?;
+    service::list_with_encoding(Path::new(&path), password.as_deref(), hint)
+        .map_err(ArchiveErrorDto::from)
 }
 
 /// 解压归档到 `request.dest`，期间通过 `extract://progress` 推送进度。
@@ -310,8 +324,10 @@ pub async fn open_entry(
     entry: String,
     allow_execute: bool,
     password: Option<String>,
+    encoding: Option<String>,
 ) -> Result<(), ArchiveErrorDto> {
     ensure_entry_execution(&entry, allow_execute).map_err(ArchiveErrorDto::from)?;
+    let hint = service::parse_encoding_slug(encoding.as_deref()).map_err(ArchiveErrorDto::from)?;
 
     let cache = app.path().app_cache_dir().map_err(|error| {
         eprintln!("zex-arch: failed to resolve cache dir: {error}");
@@ -330,6 +346,7 @@ pub async fn open_entry(
             &task_dest,
             ConflictPolicy::Overwrite,
             password,
+            hint,
         )
     })
     .await;
@@ -363,6 +380,7 @@ pub async fn open_entry_in(
     entry: String,
     dest: String,
     password: Option<String>,
+    encoding: Option<String>,
 ) -> Result<String, ArchiveErrorDto> {
     let dest_path = PathBuf::from(&dest);
     if !dest_path.is_absolute() {
@@ -371,6 +389,7 @@ pub async fn open_entry_in(
             entry: Some(dest),
         });
     }
+    let hint = service::parse_encoding_slug(encoding.as_deref()).map_err(ArchiveErrorDto::from)?;
 
     let extracted = tauri::async_runtime::spawn_blocking(move || {
         // 目标已存在时改名，绝不覆盖用户目录中的现有文件。
@@ -380,6 +399,7 @@ pub async fn open_entry_in(
             &dest_path,
             ConflictPolicy::Rename,
             password,
+            hint,
         )
     })
     .await;
@@ -495,7 +515,10 @@ fn run_extract(
     request: &ExtractRequest,
     cancel: &CancelToken,
 ) -> Result<ExtractReport, ArchiveError> {
-    let listing = service::list(path, request.password.as_deref())?;
+    // 列表与解压共用同一编码覆盖：否则解压阶段的读取器会用自己的解码结果
+    // 匹配列表给出的条目名，轻则找不到条目，重则落盘乱码。
+    let encoding = service::parse_encoding_slug(request.encoding.as_deref())?;
+    let listing = service::list_with_encoding(path, request.password.as_deref(), encoding)?;
     let entries = filter_entries(listing.entries, request.entries.as_deref())?;
     // 只累加已知大小：单文件压缩流等条目的 size 为 None。全部未知时 total
     // 保持 0，前端据此显示不确定进度条。
@@ -506,15 +529,15 @@ fn run_extract(
     let progress = ProgressReporter::new(app.clone(), total);
     progress.emit(true);
 
-    extract_entries(
-        path,
-        entries,
-        Path::new(&request.dest),
-        request.conflict.into(),
-        request.password.clone(),
-        &progress,
-        cancel,
-    )
+    let options = ExtractOptions {
+        dest: Path::new(&request.dest).to_path_buf(),
+        conflict: request.conflict.into(),
+        password: request.password.clone(),
+        limits: Limits::default(),
+        preserve_mtime: false,
+        encoding,
+    };
+    extract_entries(path, entries, options, &progress, cancel)
 }
 
 /// 解压单条到 `dest`，返回实际落盘路径。
@@ -522,27 +545,36 @@ fn run_extract(
 /// `Rename` 策略下目标已存在时会改名为 `name (n).ext`；返回值必须取
 /// [`ExtractReport::renamed`] 中的真实文件名，不能假设还是原条目名。
 ///
-/// 复用 [`service::list`] 过滤清单与 [`zex_core::extract::extract`] 写入管线，
-/// 因此临时目录与常规解压共享同一套路径校验、限额与回滚逻辑。
+/// 复用 [`service::list_with_encoding`] 过滤清单与
+/// [`zex_core::extract::extract`] 写入管线，因此临时目录与常规解压共享同一套
+/// 路径校验、限额与回滚逻辑。`encoding` 的语义同 [`run_extract`]：列表与
+/// 解压共用同一覆盖。
 fn extract_entry_to(
     archive: &Path,
     entry: &str,
     dest: &Path,
     conflict: ConflictPolicy,
     password: Option<String>,
+    encoding: EncodingHint,
 ) -> Result<PathBuf, ArchiveError> {
     let arc_path = ArcPath::parse(entry)
         .map_err(|_| ArchiveError::new(ErrorKind::UnsafePath, "unsafe entry path"))?;
     let selection = [entry.to_owned()];
-    let listing = service::list(archive, password.as_deref())?;
+    let listing = service::list_with_encoding(archive, password.as_deref(), encoding)?;
     let entries = filter_entries(listing.entries, Some(&selection))?;
 
+    let options = ExtractOptions {
+        dest: dest.to_path_buf(),
+        conflict,
+        password,
+        limits: Limits::default(),
+        preserve_mtime: false,
+        encoding,
+    };
     let report = extract_entries(
         archive,
         entries,
-        dest,
-        conflict,
-        password,
+        options,
         &zex_core::progress::NoopProgress,
         &CancelToken::new(),
     )?;
@@ -564,23 +596,18 @@ fn extract_entry_to(
 }
 
 /// 打开归档读取器并跑一次解压；全量与单条解压共用。
+///
+/// 读取器按 `options.encoding` 覆盖打开——解压阶段的条目查找 / 流式匹配与
+/// 调用方列表必须用同一套解码结果，否则轻则找不到条目、重则落盘乱码。
 fn extract_entries(
     path: &Path,
     entries: Vec<Entry>,
-    dest: &Path,
-    conflict: ConflictPolicy,
-    password: Option<String>,
+    options: ExtractOptions,
     progress: &dyn ProgressSink,
     cancel: &CancelToken,
 ) -> Result<ExtractReport, ArchiveError> {
-    let mut reader = service::open_reader(path, password.as_deref())?;
-    let options = ExtractOptions {
-        dest: dest.to_path_buf(),
-        conflict,
-        password,
-        limits: Limits::default(),
-        preserve_mtime: false,
-    };
+    let mut reader =
+        service::open_reader_with_encoding(path, options.password.as_deref(), options.encoding)?;
 
     extract(reader.as_mut(), &entries, &options, progress, cancel)
 }
@@ -785,6 +812,7 @@ impl ProgressSink for ProgressReporter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zex_core::encoding::{Encoding, EncodingHint};
     use zex_core::entry::MtimeKind;
     use zex_core::path::ArcPath;
 
@@ -1025,6 +1053,7 @@ mod tests {
             &dest,
             ConflictPolicy::Overwrite,
             None,
+            EncodingHint::Auto,
         )
         .unwrap();
 
@@ -1043,8 +1072,15 @@ mod tests {
         let existing = dest.join("wanted.txt");
         fs::write(&existing, b"original").unwrap();
 
-        let extracted =
-            extract_entry_to(&archive, "wanted.txt", &dest, ConflictPolicy::Rename, None).unwrap();
+        let extracted = extract_entry_to(
+            &archive,
+            "wanted.txt",
+            &dest,
+            ConflictPolicy::Rename,
+            None,
+            EncodingHint::Auto,
+        )
+        .unwrap();
 
         assert_ne!(extracted, existing);
         assert_eq!(fs::read_to_string(&extracted).unwrap(), "wanted");
@@ -1064,11 +1100,133 @@ mod tests {
             &dest,
             ConflictPolicy::Overwrite,
             None,
+            EncodingHint::Auto,
         )
         .unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::UnsafePath);
         assert!(!root.path().join("escape.txt").exists());
+    }
+
+    /// 仓库根目录下的编码覆盖夹具（重建见 `testdata/encoding/README.md`）。
+    fn encoding_fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/encoding")
+            .join(name)
+    }
+
+    fn test_options(dest: &Path, encoding: EncodingHint) -> ExtractOptions {
+        ExtractOptions {
+            dest: dest.to_path_buf(),
+            conflict: ConflictPolicy::Overwrite,
+            password: None,
+            limits: Limits::default(),
+            preserve_mtime: false,
+            encoding,
+        }
+    }
+
+    /// 解压路径必须使用与列表相同的编码覆盖：覆盖与探测不一致的夹具
+    /// （EFS 标志误置的 GBK 包）里，列表解出 `会议记录.docx`，落盘文件名
+    /// 也必须是 `会议记录.docx`。若 `extract_entries` 打开读取器时漏传覆盖，
+    /// 读取器会按乱码名字建索引，条目查找不到、本测试失败。
+    #[test]
+    fn extraction_uses_the_same_encoding_override_as_the_listing() {
+        let archive = encoding_fixture("gbk-flagged.zip");
+        let dest = tempfile::tempdir().unwrap();
+        let hint = EncodingHint::Fixed(Encoding::Gbk);
+
+        let listing = service::list_with_encoding(&archive, None, hint).unwrap();
+        assert_eq!(listing.entries[1].path.as_str(), "会议记录.docx");
+
+        let report = extract_entries(
+            &archive,
+            listing.entries,
+            test_options(dest.path(), hint),
+            &zex_core::progress::NoopProgress,
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(report.written, 2);
+        let extracted = dest.path().join("会议记录.docx");
+        assert!(extracted.is_file(), "解压文件名必须与列表一致");
+        assert_eq!(fs::read_to_string(&extracted).unwrap(), "report");
+    }
+
+    /// 单条解压（临时打开）同样要按覆盖查找条目，否则列表里正确的名字
+    /// 在这里会匹配不上。
+    #[test]
+    fn single_entry_extraction_uses_the_encoding_override() {
+        let archive = encoding_fixture("gbk-flagged.zip");
+        let dest = tempfile::tempdir().unwrap();
+
+        let extracted = extract_entry_to(
+            &archive,
+            "会议记录.docx",
+            dest.path(),
+            ConflictPolicy::Overwrite,
+            None,
+            EncodingHint::Fixed(Encoding::Gbk),
+        )
+        .unwrap();
+
+        assert_eq!(extracted, dest.path().join("会议记录.docx"));
+        assert_eq!(fs::read_to_string(&extracted).unwrap(), "report");
+    }
+
+    /// 覆盖与自动探测不一致（强制 CP437）的流式归档：列表与解压必须同用
+    /// 覆盖，落盘文件名与列表（哪怕乱码）逐字一致。
+    #[test]
+    fn streaming_extraction_agrees_with_the_listing_under_a_divergent_override() {
+        let archive = encoding_fixture("gbk-names.tar.gz");
+        let dest = tempfile::tempdir().unwrap();
+        let hint = EncodingHint::Fixed(Encoding::Cp437);
+
+        let listing = service::list_with_encoding(&archive, None, hint).unwrap();
+        let listed: Vec<_> = listing
+            .entries
+            .iter()
+            .map(|entry| entry.path.as_str().to_owned())
+            .collect();
+        assert_ne!(listed[1], "会议记录.docx", "强制 CP437 会得到乱码名字");
+
+        let report = extract_entries(
+            &archive,
+            listing.entries,
+            test_options(dest.path(), hint),
+            &zex_core::progress::NoopProgress,
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(report.written, 2);
+        for name in &listed {
+            assert!(dest.path().join(name).is_file(), "{name} 必须与列表一致");
+        }
+    }
+
+    /// 不覆盖时列表与解压都保持现状：落盘文件名与列表的乱码一致。
+    #[test]
+    fn extraction_without_the_override_keeps_the_existing_behaviour() {
+        let archive = encoding_fixture("gbk-flagged.zip");
+        let dest = tempfile::tempdir().unwrap();
+
+        let listing = service::list(&archive, None).unwrap();
+        let mojibake = listing.entries[1].path.as_str().to_owned();
+        assert_ne!(mojibake, "会议记录.docx");
+
+        let report = extract_entries(
+            &archive,
+            listing.entries,
+            test_options(dest.path(), EncodingHint::Auto),
+            &zex_core::progress::NoopProgress,
+            &CancelToken::new(),
+        )
+        .unwrap();
+
+        assert_eq!(report.written, 2);
+        assert!(dest.path().join(&mojibake).is_file());
     }
 
     #[test]

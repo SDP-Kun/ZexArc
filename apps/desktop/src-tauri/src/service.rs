@@ -9,7 +9,7 @@ use std::io::Read;
 use std::path::Path;
 
 use zex_core::detect::{detect, Format};
-use zex_core::encoding::Encoding;
+use zex_core::encoding::{Encoding, EncodingHint};
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
@@ -66,7 +66,7 @@ impl OpenedArchive {
         }
     }
 
-    /// 返回打开时探测到的文件名编码。
+    /// 返回打开时使用的文件名编码（覆盖时即覆盖值）。
     fn encoding(&self) -> Encoding {
         match self {
             Self::Zip(reader) => reader.detected_encoding(),
@@ -143,46 +143,80 @@ impl ArchiveReader for OpenedArchive {
 /// `password` 用于解密：头加密（7z `-mhe` / RAR `-hp`）归档必须带密码才能
 /// 解析条目表，内容加密的归档在读取条目时使用。`None` 与空字符串都按未提供
 /// 处理；密码只在内存中传递，不持久化、不写日志、不进错误 detail。
+///
+/// 文件名编码未覆盖（[`EncodingHint::Auto`]）；需要手动覆盖时用
+/// [`open_reader_with_encoding`]。
 pub fn open_reader(
     path: &Path,
     password: Option<&str>,
 ) -> Result<Box<dyn ArchiveReader>, ArchiveError> {
-    Ok(Box::new(open_archive(path, password)?))
+    open_reader_with_encoding(path, password, EncodingHint::Auto)
+}
+
+/// [`open_reader`] 的编码覆盖版本。
+///
+/// `encoding` 为 [`EncodingHint::Fixed`] 时，读取器用指定编码解码文件名，
+/// [`OpenedArchive::encoding`] 报告覆盖值。解压路径必须用与列表相同的
+/// 覆盖打开读取器，否则两套解码结果会让条目找不到或落盘乱码。
+pub fn open_reader_with_encoding(
+    path: &Path,
+    password: Option<&str>,
+    encoding: EncodingHint,
+) -> Result<Box<dyn ArchiveReader>, ArchiveError> {
+    Ok(Box::new(open_archive(path, password, encoding)?))
 }
 
 /// 列出归档中的全部条目及格式、编码信息。
 ///
 /// `password` 的语义同 [`open_reader`]。
 pub fn list(path: &Path, password: Option<&str>) -> Result<ArchiveListing, ArchiveError> {
-    let mut archive = open_archive(path, password)?;
+    list_with_encoding(path, password, EncodingHint::Auto)
+}
+
+/// [`list`] 的编码覆盖版本。
+///
+/// `encoding` 为 [`EncodingHint::Fixed`] 时条目名按指定编码解码，
+/// [`ArchiveListing::encoding`] 报告实际使用的编码（覆盖时即覆盖值），
+/// 便于 UI 回显。
+pub fn list_with_encoding(
+    path: &Path,
+    password: Option<&str>,
+    encoding: EncodingHint,
+) -> Result<ArchiveListing, ArchiveError> {
+    let mut archive = open_archive(path, password, encoding)?;
     let format = archive.format();
-    let encoding = encoding_slug(archive.encoding());
+    let used = encoding_slug(archive.encoding());
     let entries = archive.entries()?;
     Ok(ArchiveListing {
         path: path.display().to_string(),
         format: format.to_owned(),
-        encoding: encoding.to_owned(),
+        encoding: used.to_owned(),
         entries,
     })
 }
 
 /// 按魔数打开归档；魔数无法识别时退回扩展名。
-fn open_archive(path: &Path, password: Option<&str>) -> Result<OpenedArchive, ArchiveError> {
+fn open_archive(
+    path: &Path,
+    password: Option<&str>,
+    encoding: EncodingHint,
+) -> Result<OpenedArchive, ArchiveError> {
     let format = detect_format(path)?;
     // 打开 / 列表阶段统一使用默认限额；命令层尚未暴露自定义 Limits。
     let limits = Limits::default();
     match format {
-        Format::Zip => ZipReader::open_with_password(path, password).map(OpenedArchive::Zip),
-        Format::Tar => TarReader::open(path).map(OpenedArchive::Tar),
-        Format::Gzip => open_compressed(path, "gzip", &limits),
-        Format::Bzip2 => open_compressed(path, "bzip2", &limits),
-        Format::Xz => open_compressed(path, "xz", &limits),
-        Format::Zstd => open_compressed(path, "zstd", &limits),
-        Format::SevenZ => SevenZReader::open_with_limits_and_password(path, &limits, password)
+        Format::Zip => {
+            ZipReader::open_with_encoding(path, password, encoding).map(OpenedArchive::Zip)
+        }
+        Format::Tar => TarReader::open_with_encoding(path, encoding).map(OpenedArchive::Tar),
+        Format::Gzip => open_compressed(path, "gzip", &limits, encoding),
+        Format::Bzip2 => open_compressed(path, "bzip2", &limits, encoding),
+        Format::Xz => open_compressed(path, "xz", &limits, encoding),
+        Format::Zstd => open_compressed(path, "zstd", &limits, encoding),
+        Format::SevenZ => SevenZReader::open_with_encoding(path, &limits, password, encoding)
             .map(OpenedArchive::SevenZ),
         Format::Rar4 | Format::Rar5 => {
-            RarReader::open_with_limits_and_password(path, &limits, password)
-                .map(OpenedArchive::Rar)
+            RarReader::open_with_encoding(path, &limits, password, encoding).map(OpenedArchive::Rar)
         }
         // ISO / CAB / LZH 仍属规划中的格式；`Format` 目前只有 ISO 变体，
         // 其余未识别格式在 `detect_format` 阶段已按扩展名拒绝。
@@ -198,8 +232,9 @@ fn open_compressed(
     path: &Path,
     format: &'static str,
     limits: &Limits,
+    encoding: EncodingHint,
 ) -> Result<OpenedArchive, ArchiveError> {
-    CompressedReader::open_with_limits(path, limits)
+    CompressedReader::open_with_encoding(path, limits, encoding)
         .map(|reader| OpenedArchive::Compressed(reader, format))
 }
 
@@ -240,6 +275,32 @@ fn encoding_slug(encoding: Encoding) -> &'static str {
         Encoding::ShiftJis => "shift-jis",
         Encoding::Cp437 => "cp437",
     }
+}
+
+/// 把前端传入的编码标识解析为覆盖提示。
+///
+/// `None` 与 `"auto"` 表示自动探测；其余标识与 [`encoding_slug`] 的取值
+/// 一一对应（`"utf-8"` / `"gbk"` / `"big5"` / `"shift-jis"` / `"cp437"`）。
+/// 无法识别的标识报 [`ErrorKind::Unsupported`]，绝不静默退回自动。
+pub fn parse_encoding_slug(slug: Option<&str>) -> Result<EncodingHint, ArchiveError> {
+    let Some(slug) = slug else {
+        return Ok(EncodingHint::Auto);
+    };
+    let encoding = match slug {
+        "auto" => return Ok(EncodingHint::Auto),
+        "utf-8" => Encoding::Utf8,
+        "gbk" => Encoding::Gbk,
+        "big5" => Encoding::Big5,
+        "shift-jis" => Encoding::ShiftJis,
+        "cp437" => Encoding::Cp437,
+        other => {
+            return Err(ArchiveError::new(
+                ErrorKind::Unsupported,
+                format!("unknown encoding: {other}"),
+            ))
+        }
+    };
+    Ok(EncodingHint::Fixed(encoding))
 }
 
 fn io_error(error: std::io::Error) -> ArchiveError {
@@ -527,5 +588,83 @@ mod tests {
         let error = list(&archive, None).unwrap_err();
 
         assert_eq!(error.kind, ErrorKind::Corrupt);
+    }
+
+    /// 仓库根目录下的编码覆盖夹具（重建见 `testdata/encoding/README.md`）。
+    fn encoding_fixture(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../testdata/encoding")
+            .join(name)
+    }
+
+    #[test]
+    fn list_with_encoding_decodes_names_and_reports_the_override() {
+        let archive = encoding_fixture("gbk-flagged.zip");
+
+        let listing =
+            list_with_encoding(&archive, None, EncodingHint::Fixed(Encoding::Gbk)).unwrap();
+
+        // 覆盖时 `encoding` 报告覆盖值，便于 UI 回显。
+        assert_eq!(listing.encoding, "gbk");
+        assert_eq!(listing.entries[1].path.as_str(), "会议记录.docx");
+    }
+
+    #[test]
+    fn list_without_the_override_keeps_the_existing_behaviour() {
+        let archive = encoding_fixture("gbk-flagged.zip");
+
+        let listing = list(&archive, None).unwrap();
+
+        // EFS 标志误置的夹具按现状报 UTF-8，中文名保持乱码。
+        assert_eq!(listing.encoding, "utf-8");
+        assert_ne!(listing.entries[1].path.as_str(), "会议记录.docx");
+    }
+
+    #[test]
+    fn open_reader_with_encoding_reaches_the_reader() {
+        let archive = encoding_fixture("gbk-flagged.zip");
+
+        let mut reader =
+            open_reader_with_encoding(&archive, None, EncodingHint::Fixed(Encoding::Gbk)).unwrap();
+        let names: Vec<_> = reader
+            .entries()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.path.as_str().to_owned())
+            .collect();
+
+        assert_eq!(names[1], "会议记录.docx");
+    }
+
+    #[test]
+    fn parses_encoding_slugs() {
+        assert_eq!(parse_encoding_slug(None).unwrap(), EncodingHint::Auto);
+        assert_eq!(
+            parse_encoding_slug(Some("auto")).unwrap(),
+            EncodingHint::Auto
+        );
+        assert_eq!(
+            parse_encoding_slug(Some("utf-8")).unwrap(),
+            EncodingHint::Fixed(Encoding::Utf8)
+        );
+        assert_eq!(
+            parse_encoding_slug(Some("gbk")).unwrap(),
+            EncodingHint::Fixed(Encoding::Gbk)
+        );
+        assert_eq!(
+            parse_encoding_slug(Some("big5")).unwrap(),
+            EncodingHint::Fixed(Encoding::Big5)
+        );
+        assert_eq!(
+            parse_encoding_slug(Some("shift-jis")).unwrap(),
+            EncodingHint::Fixed(Encoding::ShiftJis)
+        );
+        assert_eq!(
+            parse_encoding_slug(Some("cp437")).unwrap(),
+            EncodingHint::Fixed(Encoding::Cp437)
+        );
+
+        let error = parse_encoding_slug(Some("utf8")).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Unsupported);
     }
 }
