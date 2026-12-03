@@ -1,6 +1,10 @@
 import { create } from "zustand";
 
 import i18n from "../i18n";
+import type {
+  DoubleClickAction,
+  DoubleClickParams,
+} from "../lib/doubleClick";
 import type { EncodingSetting } from "../lib/encoding";
 import {
   readSettings,
@@ -26,6 +30,14 @@ export interface SettingsState extends Settings {
   setConflict: (conflict: ConflictSetting) => void;
   setOpenFolderAfterExtract: (open: boolean) => void;
   setDefaultEncoding: (encoding: EncodingSetting) => void;
+  /** 改默认双击动作，保留参数与按扩展名的覆盖。 */
+  setDoubleClickAction: (action: DoubleClickAction) => void;
+  /** 合并动作参数；未提供的字段保持原值。 */
+  setDoubleClickParams: (params: Partial<DoubleClickParams>) => void;
+  /** 写入或覆盖某个扩展名的动作；键统一小写。 */
+  setDoubleClickOverride: (extension: string, action: DoubleClickAction) => void;
+  /** 删除某个扩展名的覆盖。 */
+  clearDoubleClickOverride: (extension: string) => void;
 }
 
 /** 只把持久化字段写回存储，不序列化 setter。 */
@@ -38,6 +50,7 @@ function persist(state: SettingsState): void {
     conflict: state.conflict,
     openFolderAfterExtract: state.openFolderAfterExtract,
     defaultEncoding: state.defaultEncoding,
+    doubleClick: state.doubleClick,
   });
 }
 
@@ -78,6 +91,40 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   },
   setDefaultEncoding: (defaultEncoding) => {
     set({ defaultEncoding });
+    persist(get());
+  },
+  setDoubleClickAction: (action) => {
+    set((state) => ({
+      doubleClick: { ...state.doubleClick, defaultAction: action },
+    }));
+    persist(get());
+  },
+  setDoubleClickParams: (params) => {
+    set((state) => ({
+      doubleClick: {
+        ...state.doubleClick,
+        params: { ...state.doubleClick.params, ...params },
+      },
+    }));
+    persist(get());
+  },
+  setDoubleClickOverride: (extension, action) => {
+    const key = extension.toLowerCase();
+    set((state) => ({
+      doubleClick: {
+        ...state.doubleClick,
+        overrides: { ...state.doubleClick.overrides, [key]: { action } },
+      },
+    }));
+    persist(get());
+  },
+  clearDoubleClickOverride: (extension) => {
+    const key = extension.toLowerCase();
+    set((state) => {
+      const overrides = { ...state.doubleClick.overrides };
+      delete overrides[key];
+      return { doubleClick: { ...state.doubleClick, overrides } };
+    });
     persist(get());
   },
 }));

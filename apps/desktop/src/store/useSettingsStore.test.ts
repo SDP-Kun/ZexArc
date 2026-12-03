@@ -60,6 +60,52 @@ describe("useSettingsStore", () => {
     expect(document.documentElement.lang).toBe("en");
   });
 
+  it("persists double-click action and params", () => {
+    useSettingsStore.getState().setDoubleClickAction("extract_here");
+    expect(useSettingsStore.getState().doubleClick.defaultAction).toBe(
+      "extract_here",
+    );
+
+    useSettingsStore.getState().setDoubleClickParams({
+      destination: "{user_downloads}",
+      conflict: "skip",
+      openFolderAfter: false,
+    });
+
+    const doubleClick = stored().doubleClick as {
+      defaultAction: string;
+      params: Record<string, unknown>;
+    };
+    expect(doubleClick.defaultAction).toBe("extract_here");
+    expect(doubleClick.params).toMatchObject({
+      destination: "{user_downloads}",
+      conflict: "skip",
+      openFolderAfter: false,
+      encoding: "auto",
+    });
+  });
+
+  it("persists and clears a per-extension override", () => {
+    useSettingsStore.getState().setDoubleClickOverride("TAR.GZ", "none");
+
+    // 键统一小写：设置里写一次，大小写混用的归档名也能命中。
+    expect(useSettingsStore.getState().doubleClick.overrides).toEqual({
+      "tar.gz": { action: "none" },
+    });
+    expect(
+      (stored().doubleClick as { overrides: unknown }).overrides,
+    ).toEqual({ "tar.gz": { action: "none" } });
+
+    useSettingsStore.getState().clearDoubleClickOverride("tar.gz");
+    expect(useSettingsStore.getState().doubleClick.overrides).toEqual({});
+  });
+
+  it("writes the defaults' double-click block into storage", () => {
+    useSettingsStore.getState().setTheme("dark");
+
+    expect(stored().doubleClick).toEqual(createDefaultSettings().doubleClick);
+  });
+
   it("survives a storage write failure", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new Error("quota exceeded");
