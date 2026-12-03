@@ -19,12 +19,13 @@ interface ArchiveViewProps {
 
 /**
  * 目录行只用于展示与导航；大小、时间等元数据按目录约定显示为破折号，
- * 因此用零值占位条目送入文件表。
+ * 因此用占位条目送入文件表。大小留空而不是填 0：类型上与「未知大小」
+ * 一致，`FileTable` / `StatusBar` 都按 `is_dir` 短路显示破折号。
  */
 function directoryRow(node: TreeNode): Entry {
   return {
     path: node.path,
-    size: 0,
+    size: null,
     compressed: null,
     mtime: null,
     mtime_kind: "unix",

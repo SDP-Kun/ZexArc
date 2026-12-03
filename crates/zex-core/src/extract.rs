@@ -733,19 +733,75 @@ fn limit_error(entry: &str) -> ArchiveError {
 
 /// 单个条目的实际字节上限：`floor(compressed × max_ratio)`。
 ///
-/// 压缩大小缺失或为 0 时没有可推导的参照，返回 [`u64::MAX`]，上限完全交给
-/// 运行级预算。`max_ratio` 非有限值（NaN / 无穷）时同样不做条目级限制，
-/// 与 [`Limits::check_entry`] 的比较语义保持一致。
+/// 语义必须与 [`Limits::check_entry`] 的 `ratio > max_ratio` 比较对齐：
+///
+/// - `max_ratio` 为 NaN 或 `+∞` 时比较恒为假，`check_entry` 放行一切条目，
+///   这里同样不设条目级上限（[`u64::MAX`]），交给运行级预算兜底。
+/// - `max_ratio` 为负（含 `-∞`）时比较恒为真，`check_entry` 会拒绝一切带
+///   压缩大小的条目。这里必须同样收紧为 0（fail-closed）：写入一个字节即
+///   触发 [`ErrorKind::LimitExceeded`]。绝不能放行为无界上限——校验层拒绝
+///   的条目若在写入层拿到无限预算，负 ratio 就从「全部拒绝」变成了「全部
+///   放行」。负 ratio 优先于下面的「无参照」分支，保证负 ratio 永不产生
+///   无界上限。
+/// - 压缩大小缺失或为 0 时没有可推导的参照，返回 [`u64::MAX`]，上限完全
+///   交给运行级预算。
+/// - 正常路径按 `floor(compressed × max_ratio)` 计算；f64 → u64 的 `as`
+///   转换对超范围正值饱和到 [`u64::MAX`]，不会回绕。
 fn entry_byte_cap(compressed: Option<u64>, max_ratio: f64) -> u64 {
+    if max_ratio.is_nan() || max_ratio == f64::INFINITY {
+        return u64::MAX;
+    }
+    if max_ratio < 0.0 {
+        return 0;
+    }
     let Some(compressed) = compressed.filter(|&bytes| bytes > 0) else {
         return u64::MAX;
     };
     let cap = compressed as f64 * max_ratio;
-    if cap.is_finite() && cap >= 0.0 {
-        // f64 → u64 的 `as` 转换对超范围正值饱和到 u64::MAX，不会回绕。
-        cap as u64
-    } else {
-        u64::MAX
+    cap as u64
+}
+
+#[cfg(test)]
+mod entry_cap_tests {
+    use super::entry_byte_cap;
+
+    #[test]
+    fn entry_cap_is_floor_of_compressed_times_ratio() {
+        assert_eq!(entry_byte_cap(Some(1000), 2.5), 2500);
+        // 向下取整：3 × 0.5 = 1.5 → 1。
+        assert_eq!(entry_byte_cap(Some(3), 0.5), 1);
+    }
+
+    #[test]
+    fn entry_cap_without_compressed_size_is_unbounded() {
+        // 没有参照可推导，完全交给运行级预算兜底。
+        assert_eq!(entry_byte_cap(None, 2.5), u64::MAX);
+    }
+
+    #[test]
+    fn entry_cap_with_zero_compressed_size_is_unbounded() {
+        assert_eq!(entry_byte_cap(Some(0), 2.5), u64::MAX);
+    }
+
+    #[test]
+    fn entry_cap_saturates_instead_of_wrapping_on_overflow() {
+        // 2^63 × 4 = 2^65，远超 u64::MAX：`as` 转换必须饱和，不能回绕成小值。
+        assert_eq!(entry_byte_cap(Some(1 << 63), 4.0), u64::MAX);
+        assert_eq!(entry_byte_cap(Some(u64::MAX), f64::MAX), u64::MAX);
+    }
+
+    #[test]
+    fn entry_cap_with_nan_ratio_is_unbounded() {
+        // 与 check_entry 的 `ratio > NaN` 恒假一致：NaN 不设条目级上限。
+        assert_eq!(entry_byte_cap(Some(1000), f64::NAN), u64::MAX);
+    }
+
+    #[test]
+    fn entry_cap_with_negative_ratio_is_closed() {
+        // check_entry 对负 max_ratio 拒绝一切条目，写入侧必须同样 fail-closed。
+        assert_eq!(entry_byte_cap(Some(1000), -1.0), 0);
+        assert_eq!(entry_byte_cap(Some(1000), f64::NEG_INFINITY), 0);
+        assert_eq!(entry_byte_cap(None, -1.0), 0);
     }
 }
 
