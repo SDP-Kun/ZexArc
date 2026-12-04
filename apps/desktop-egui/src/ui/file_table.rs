@@ -111,11 +111,13 @@ pub fn show_file_table(
     let has_parent = !current_dir.is_empty();
     let row_count = entries.len() + usize::from(has_parent);
     let mut activated = None;
+    let fixed_columns = 560.0;
+    let name_width = (ui.available_width() - fixed_columns).max(180.0);
 
     TableBuilder::new(ui)
         .striped(false)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(260.0).at_least(180.0).clip(true))
+        .column(Column::initial(name_width).at_least(180.0).clip(true))
         .column(Column::auto().at_least(84.0))
         .column(Column::auto().at_least(84.0))
         .column(Column::auto().at_least(104.0))
