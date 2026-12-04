@@ -99,17 +99,44 @@ fn zx_button(
     primary: bool,
     enabled: bool,
 ) -> egui::Response {
-    let (fill, text, stroke) = if primary {
-        (p.accent, p.accent_contrast, Stroke::NONE)
+    let (base, hover, pressed, text, stroke) = if primary {
+        (
+            p.accent,
+            p.accent_hover,
+            p.accent_hover,
+            p.accent_contrast,
+            Stroke::NONE,
+        )
     } else {
-        (Color32::TRANSPARENT, p.text, Stroke::new(1.0, p.border))
+        (
+            Color32::TRANSPARENT,
+            p.hover,
+            p.accent_soft,
+            p.text,
+            Stroke::new(1.0, p.border),
+        )
     };
-    let button = Button::new(RichText::new(label).size(13.0).color(text))
-        .min_size(egui::vec2(0.0, 30.0))
-        .corner_radius(6)
-        .fill(fill)
-        .stroke(stroke);
-    ui.add_enabled(enabled, button)
+
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = base;
+        visuals.widgets.inactive.bg_fill = base;
+        visuals.widgets.inactive.bg_stroke = stroke;
+        visuals.widgets.hovered.weak_bg_fill = hover;
+        visuals.widgets.hovered.bg_fill = hover;
+        visuals.widgets.hovered.bg_stroke = stroke;
+        visuals.widgets.active.weak_bg_fill = pressed;
+        visuals.widgets.active.bg_fill = pressed;
+        visuals.widgets.active.bg_stroke = stroke;
+
+        ui.add_enabled(
+            enabled,
+            Button::new(RichText::new(label).size(13.0).color(text))
+                .min_size(egui::vec2(0.0, 30.0))
+                .corner_radius(6),
+        )
+    })
+    .inner
 }
 
 /// 窗口按钮的三种图形。

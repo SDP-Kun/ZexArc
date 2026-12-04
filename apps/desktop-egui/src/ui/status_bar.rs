@@ -132,21 +132,34 @@ pub fn show_status_bar(
 
 /// 固定 22px 高的 segment 按钮，保证整条状态栏的中线一致。
 fn segment_button(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) -> bool {
+    let base = if selected {
+        p.accent_soft
+    } else {
+        Color32::TRANSPARENT
+    };
+    let hover = if selected { p.accent_soft } else { p.hover };
     let text = RichText::new(label)
         .size(11.5)
         .color(if selected { p.accent } else { p.text2 });
-    ui.add(
-        egui::Button::new(text)
-            .frame(false)
-            .min_size(egui::vec2(0.0, 22.0))
-            .corner_radius(4)
-            .fill(if selected {
-                p.accent_soft
-            } else {
-                Color32::TRANSPARENT
-            }),
-    )
-    .clicked()
+
+    ui.scope(|ui| {
+        let visuals = ui.visuals_mut();
+        visuals.widgets.inactive.weak_bg_fill = base;
+        visuals.widgets.inactive.bg_fill = base;
+        visuals.widgets.hovered.weak_bg_fill = hover;
+        visuals.widgets.hovered.bg_fill = hover;
+        visuals.widgets.active.weak_bg_fill = p.accent_soft;
+        visuals.widgets.active.bg_fill = p.accent_soft;
+
+        ui.add(
+            egui::Button::new(text)
+                .frame(true)
+                .min_size(egui::vec2(0.0, 22.0))
+                .corner_radius(4),
+        )
+        .clicked()
+    })
+    .inner
 }
 
 /// 原 UI 的 `.zx-segment` 外观。
