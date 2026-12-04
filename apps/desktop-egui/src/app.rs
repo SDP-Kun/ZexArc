@@ -4,8 +4,8 @@ use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use zex_app::{
-    is_supported_archive, load_settings, settings_path, ArchiveListing, LanguageSetting,
-    Settings, ViewMode,
+    is_supported_archive, load_settings, save_settings, settings_path, ArchiveListing,
+    LanguageSetting, Settings, ViewMode,
 };
 use zex_core::progress::CancelToken;
 
@@ -16,12 +16,20 @@ use crate::ui::dialogs::{show_password_prompt, PasswordAction, PasswordPrompt};
 use crate::ui::file_table::show_file_table;
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
 use crate::ui::progress::{show_progress, ExtractUiState, ProgressAction};
+use crate::ui::settings::{show_settings, SettingsAction};
 use crate::ui::status_bar::show_status_bar;
 use crate::ui::tree::{build_tree, show_tree};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum View {
+    Archive,
+    Settings,
+}
 
 pub struct ZexApp {
     settings: Settings,
     listing: Option<ArchiveListing>,
+    view: View,
     view_mode: ViewMode,
     current_dir: String,
     expanded: HashSet<String>,
@@ -52,6 +60,7 @@ impl ZexApp {
             view_mode: settings.default_view_mode,
             settings,
             listing: None,
+            view: View::Archive,
             current_dir: String::new(),
             expanded: HashSet::new(),
             selected: None,
@@ -251,32 +260,47 @@ impl eframe::App for ZexApp {
                 .as_ref()
                 .map(|listing| listing.entries.as_slice())
                 .unwrap_or(&[]);
-            show_status_bar(ui, entries, &mut self.view_mode);
+            if show_status_bar(ui, entries, &mut self.view_mode, self.settings.language) {
+                self.view = View::Settings;
+            }
         });
 
-        if let Some(listing) = &self.listing {
-            let nodes = build_tree(&listing.entries);
-            egui::Panel::left("zx-tree")
-                .resizable(true)
-                .default_size(240.0)
-                .show(ui, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        show_tree(ui, &nodes, &mut self.expanded, &mut self.current_dir);
+        if matches!(self.view, View::Archive) {
+            if let Some(listing) = &self.listing {
+                let nodes = build_tree(&listing.entries);
+                egui::Panel::left("zx-tree")
+                    .resizable(true)
+                    .default_size(240.0)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            show_tree(ui, &nodes, &mut self.expanded, &mut self.current_dir);
+                        });
                     });
-                });
+            }
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(error) = &self.error {
-                ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
-            }
-
-            if let Some(listing) = &self.listing {
-                let _ = show_file_table(ui, &listing.entries, &mut self.selected);
+            if matches!(self.view, View::Settings) {
+                match show_settings(ui, self.settings.language, &mut self.settings) {
+                    SettingsAction::Back => self.view = View::Archive,
+                    SettingsAction::Changed => {
+                        let _ = save_settings(&settings_path(), &self.settings);
+                        apply_theme(ui.ctx(), self.settings.theme);
+                    }
+                    SettingsAction::None => {}
+                }
             } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("拖入压缩包，或点击「打开」");
-                });
+                if let Some(error) = &self.error {
+                    ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
+                }
+
+                if let Some(listing) = &self.listing {
+                    let _ = show_file_table(ui, &listing.entries, &mut self.selected);
+                } else {
+                    ui.centered_and_justified(|ui| {
+                        ui.label("拖入压缩包，或点击「打开」");
+                    });
+                }
             }
         });
 
