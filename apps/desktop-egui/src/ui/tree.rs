@@ -73,32 +73,60 @@ pub fn show_tree(
     expanded: &mut HashSet<String>,
     current_dir: &mut String,
 ) {
+    let p = crate::theme::palette(ui.ctx());
     let visible = visible_nodes(nodes, expanded);
-    for node in visible {
-        ui.horizontal(|ui| {
-            ui.add_space(node.depth as f32 * 12.0);
-            if node.is_dir {
-                let arrow = if expanded.contains(&node.path) {
-                    "▾"
-                } else {
-                    "▸"
-                };
-                if ui.add(egui::Button::new(arrow).frame(false)).clicked() {
-                    if expanded.contains(&node.path) {
-                        expanded.remove(&node.path);
-                    } else {
-                        expanded.insert(node.path.clone());
-                    }
-                }
-            } else {
-                ui.add_space(14.0);
-            }
 
-            let selected = *current_dir == node.path;
-            if ui.selectable_label(selected, &node.name).clicked() && node.is_dir {
-                *current_dir = node.path.clone();
-            }
-        });
+    for node in visible {
+        let selected = *current_dir == node.path;
+        let bg = if selected {
+            p.accent_soft
+        } else {
+            egui::Color32::TRANSPARENT
+        };
+        let color = if selected { p.accent } else { p.text };
+
+        egui::Frame::default()
+            .fill(bg)
+            .corner_radius(6)
+            .inner_margin(egui::Margin::symmetric(4, 2))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(node.depth as f32 * 12.0);
+
+                    if node.is_dir {
+                        let (rect, response) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::click());
+                        let open = expanded.contains(&node.path);
+                        if response.clicked() {
+                            if open {
+                                expanded.remove(&node.path);
+                            } else {
+                                expanded.insert(node.path.clone());
+                            }
+                        }
+                        crate::ui::icons::paint_twisty(ui.painter(), rect, open, p.text2);
+                    } else {
+                        ui.add_space(18.0);
+                    }
+
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+                    if node.is_dir {
+                        crate::ui::icons::paint_folder(ui.painter(), icon_rect, p.text2);
+                    } else {
+                        crate::ui::icons::paint_file(ui.painter(), icon_rect, p.text2);
+                    }
+
+                    ui.add_space(4.0);
+                    let label = ui.selectable_label(
+                        false,
+                        egui::RichText::new(&node.name).size(12.5).color(color),
+                    );
+                    if label.clicked() && node.is_dir {
+                        *current_dir = node.path.clone();
+                    }
+                });
+            });
     }
 }
 

@@ -14,7 +14,7 @@ use zex_core::progress::CancelToken;
 
 use crate::fonts::install_cjk_fonts;
 use crate::jobs::{first_archive_arg, spawn_worker, Command, Event};
-use crate::theme::apply_theme;
+use crate::theme::{apply_theme, palette};
 use crate::ui::dialogs::{
     show_ask_prompt, show_password_prompt, AskAction, AskPrompt, PasswordAction, PasswordPrompt,
 };
@@ -55,6 +55,7 @@ pub struct ZexApp {
     cancel: Option<CancelToken>,
     password: Option<PasswordPrompt>,
     ask: Option<AskState>,
+    dark: bool,
 }
 
 impl ZexApp {
@@ -62,6 +63,7 @@ impl ZexApp {
         install_cjk_fonts(&cc.egui_ctx);
         let settings = load_settings(&settings_path());
         apply_theme(&cc.egui_ctx, settings.theme);
+        let dark = cc.egui_ctx.theme() == egui::Theme::Dark;
 
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
@@ -87,6 +89,7 @@ impl ZexApp {
             cancel: None,
             password: None,
             ask: None,
+            dark,
         }
     }
 
@@ -297,9 +300,16 @@ fn first_level_dirs(listing: &ArchiveListing) -> HashSet<String> {
     expanded
 }
 
-impl eframe::App for ZexApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+impl ZexApp {
+    fn draw(&mut self, ui: &mut egui::Ui) {
         self.drain_events();
+        let dark = ui.ctx().theme() == egui::Theme::Dark;
+        if dark != self.dark {
+            self.dark = dark;
+            apply_theme(ui.ctx(), self.settings.theme);
+        }
+        let p = palette(ui.ctx());
+
         while let Ok(path) = self.forward_rx.try_recv() {
             self.handle_double_click_path(path);
         }
@@ -332,10 +342,58 @@ impl eframe::App for ZexApp {
             can_extract: self.listing.is_some(),
         };
 
+        egui::Panel::bottom("zx-status")
+            .default_size(36.0)
+            .min_size(36.0)
+            .max_size(36.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::default()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ui, |ui| {
+                let rect = ui.max_rect();
+                ui.painter()
+                    .hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, p.border));
+                let entries = self
+                    .listing
+                    .as_ref()
+                    .map(|listing| listing.entries.as_slice())
+                    .unwrap_or(&[]);
+                let encoding = self
+                    .listing
+                    .as_ref()
+                    .map(|listing| listing.encoding.clone())
+                    .unwrap_or_else(|| "auto".to_owned());
+                let outcome = show_status_bar(
+                    ui,
+                    entries,
+                    &encoding,
+                    &mut self.view_mode,
+                    &mut self.settings,
+                );
+                if outcome.open_settings {
+                    self.view = View::Settings;
+                }
+                if outcome.changed {
+                    let _ = save_settings(&settings_path(), &self.settings);
+                    apply_theme(ui.ctx(), self.settings.theme);
+                }
+            });
+
         let mut header_action = HeaderAction::None;
-        egui::Panel::top("zx-header").show(ui, |ui| {
-            header_action = show_header(ui, &header_state);
-        });
+        egui::Panel::top("zx-header")
+            .exact_size(52.0)
+            .frame(
+                egui::Frame::default()
+                    .fill(p.panel)
+                    .inner_margin(egui::Margin::symmetric(14, 0)),
+            )
+            .show(ui, |ui| {
+                header_action = show_header(ui, &header_state);
+            });
 
         match header_action {
             HeaderAction::Open => {
@@ -360,23 +418,17 @@ impl eframe::App for ZexApp {
             _ => {}
         }
 
-        egui::Panel::bottom("zx-status").show(ui, |ui| {
-            let entries = self
-                .listing
-                .as_ref()
-                .map(|listing| listing.entries.as_slice())
-                .unwrap_or(&[]);
-            if show_status_bar(ui, entries, &mut self.view_mode, self.settings.language) {
-                self.view = View::Settings;
-            }
-        });
-
         if matches!(self.view, View::Archive) {
             if let Some(listing) = &self.listing {
                 let nodes = build_tree(&listing.entries);
                 egui::Panel::left("zx-tree")
-                    .resizable(true)
-                    .default_size(240.0)
+                    .exact_size(220.0)
+                    .resizable(false)
+                    .frame(
+                        egui::Frame::default()
+                            .fill(p.panel)
+                            .inner_margin(egui::Margin::symmetric(6, 6)),
+                    )
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             show_tree(ui, &nodes, &mut self.expanded, &mut self.current_dir);
@@ -387,50 +439,70 @@ impl eframe::App for ZexApp {
 
         let mut navigate = None;
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            if matches!(self.view, View::Settings) {
-                match show_settings(ui, self.settings.language, &mut self.settings) {
-                    SettingsAction::Back => self.view = View::Archive,
-                    SettingsAction::Changed => {
-                        let _ = save_settings(&settings_path(), &self.settings);
-                        apply_theme(ui.ctx(), self.settings.theme);
-                    }
-                    SettingsAction::None => {}
-                }
-            } else {
-                if let Some(error) = &self.error {
-                    ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
-                }
-
-                if let Some(listing) = &self.listing {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(if self.current_dir.is_empty() {
-                                "根目录"
-                            } else {
-                                self.current_dir.as_str()
-                            })
-                            .strong(),
-                        );
-                    });
-                    let visible =
-                        crate::ui::file_table::entries_in_dir(&listing.entries, &self.current_dir);
-                    if let Some(path) = show_file_table(ui, &visible, &mut self.selected) {
-                        if listing
-                            .entries
-                            .iter()
-                            .any(|entry| entry.path.as_str() == path && entry.is_dir)
-                        {
-                            navigate = Some(path);
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::default()
+                    .fill(if matches!(self.view, View::Settings) {
+                        p.bg
+                    } else {
+                        p.panel
+                    })
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .show(ui, |ui| {
+                if matches!(self.view, View::Settings) {
+                    match show_settings(ui, self.settings.language, &mut self.settings) {
+                        SettingsAction::Back => self.view = View::Archive,
+                        SettingsAction::Changed => {
+                            let _ = save_settings(&settings_path(), &self.settings);
+                            apply_theme(ui.ctx(), self.settings.theme);
                         }
+                        SettingsAction::None => {}
                     }
                 } else {
-                    ui.centered_and_justified(|ui| {
-                        ui.label("拖入压缩包，或点击「打开」");
-                    });
+                    if let Some(error) = &self.error {
+                        ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
+                    }
+
+                    if let Some(listing) = &self.listing {
+                        egui::Frame::default()
+                            .inner_margin(egui::Margin::symmetric(12, 0))
+                            .show(ui, |ui| {
+                                ui.set_height(36.0);
+                                ui.horizontal_centered(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(if self.current_dir.is_empty() {
+                                            "根目录"
+                                        } else {
+                                            self.current_dir.as_str()
+                                        })
+                                        .size(12.5)
+                                        .color(p.text2),
+                                    );
+                                });
+                            });
+                        ui.separator();
+
+                        let visible = crate::ui::file_table::entries_in_dir(
+                            &listing.entries,
+                            &self.current_dir,
+                        );
+                        if let Some(path) = show_file_table(ui, &visible, &mut self.selected) {
+                            if listing
+                                .entries
+                                .iter()
+                                .any(|entry| entry.path.as_str() == path && entry.is_dir)
+                            {
+                                navigate = Some(path);
+                            }
+                        }
+                    } else {
+                        ui.centered_and_justified(|ui| {
+                            ui.label("拖入压缩包，或点击「打开」");
+                        });
+                    }
                 }
-            }
-        });
+            });
 
         if let Some(path) = navigate {
             self.current_dir = path;
@@ -439,5 +511,17 @@ impl eframe::App for ZexApp {
 
         let ctx = ui.ctx().clone();
         self.show_overlays(&ctx);
+    }
+}
+
+impl eframe::App for ZexApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::default()
+                    .fill(egui::Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::same(0)),
+            )
+            .show(ui, |ui| self.draw(ui));
     }
 }
