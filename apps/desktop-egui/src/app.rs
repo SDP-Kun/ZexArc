@@ -485,15 +485,15 @@ impl ZexApp {
                             Some(TableActivation::Up) => {
                                 navigate = Some(parent_dir(&self.current_dir));
                             }
-                            Some(TableActivation::Open(path)) => {
+                            Some(TableActivation::Open(path))
                                 if listing
                                     .entries
                                     .iter()
-                                    .any(|entry| entry.path.as_str() == path && entry.is_dir)
-                                {
-                                    navigate = Some(path);
-                                }
+                                    .any(|entry| entry.path.as_str() == path && entry.is_dir) =>
+                            {
+                                navigate = Some(path);
                             }
+                            Some(TableActivation::Open(_)) => {}
                             None => {}
                         }
                     } else {
