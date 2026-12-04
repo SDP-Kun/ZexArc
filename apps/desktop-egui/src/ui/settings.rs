@@ -210,6 +210,101 @@ pub fn show_settings(
                     action = SettingsAction::Changed;
                 }
             });
+            ui.horizontal(|ui| {
+                ui.label(t(language, Key::Conflict));
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.conflict,
+                        ConflictSetting::Overwrite,
+                        t(language, Key::ConflictOverwrite),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.conflict,
+                        ConflictSetting::Skip,
+                        t(language, Key::ConflictSkip),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(t(language, Key::Encoding));
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.encoding,
+                        EncodingSetting::Auto,
+                        t(language, Key::EncodingAuto),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.encoding,
+                        EncodingSetting::Utf8,
+                        t(language, Key::EncodingUtf8),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.encoding,
+                        EncodingSetting::Gbk,
+                        t(language, Key::EncodingGbk),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.encoding,
+                        EncodingSetting::Big5,
+                        t(language, Key::EncodingBig5),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.encoding,
+                        EncodingSetting::ShiftJis,
+                        t(language, Key::EncodingShiftJis),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+                if ui
+                    .selectable_value(
+                        &mut settings.double_click.params.encoding,
+                        EncodingSetting::Cp437,
+                        t(language, Key::EncodingCp437),
+                    )
+                    .changed()
+                {
+                    action = SettingsAction::Changed;
+                }
+            });
+            if ui
+                .checkbox(
+                    &mut settings.double_click.params.open_folder_after,
+                    t(language, Key::OpenFolderAfterExtract),
+                )
+                .changed()
+            {
+                action = SettingsAction::Changed;
+            }
         });
 
         ui.add_space(8.0);

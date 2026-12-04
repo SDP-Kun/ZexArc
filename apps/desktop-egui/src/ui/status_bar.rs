@@ -1,11 +1,12 @@
 //! 状态栏：条目统计 + 右侧偏好控件。
 
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke};
-use zex_app::{LanguageSetting, Settings, ThemeSetting, ViewMode};
+use zex_app::{EncodingSetting, LanguageSetting, Settings, ThemeSetting, ViewMode};
 use zex_core::Entry;
 
 use crate::i18n::{t, Key};
 use crate::theme::{palette, Palette};
+use crate::ui::context_menu::show_context_menu;
 use crate::ui::icons;
 
 use super::format_bytes;
@@ -14,13 +15,16 @@ use super::format_bytes;
 pub struct StatusOutcome {
     pub open_settings: bool,
     pub changed: bool,
+    /// 用户从编码菜单里选了新编码，需要以该编码重开当前归档。
+    pub reopen_encoding: Option<EncodingSetting>,
 }
 
 /// 画出状态栏。
 pub fn show_status_bar(
     ui: &mut egui::Ui,
     entries: &[Entry],
-    encoding: &str,
+    encoding_hint: Option<&str>,
+    archive_open: bool,
     view_mode: &mut ViewMode,
     settings: &mut Settings,
 ) -> StatusOutcome {
@@ -28,6 +32,7 @@ pub fn show_status_bar(
     let mut outcome = StatusOutcome {
         open_settings: false,
         changed: false,
+        reopen_encoding: None,
     };
 
     ui.allocate_ui_with_layout(
@@ -61,11 +66,36 @@ pub fn show_status_bar(
             );
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("编码: {encoding}"))
-                        .size(11.5)
-                        .color(p.text2),
+                let label = match encoding_hint {
+                    Some(slug) => slug.to_owned(),
+                    None => "auto".to_owned(),
+                };
+                let response = ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("编码: {label}"))
+                            .size(11.5)
+                            .color(p.text2),
+                    )
+                    .sense(Sense::click()),
                 );
+                if response.clicked() && archive_open {
+                    let position = ui
+                        .ctx()
+                        .pointer_latest_pos()
+                        .unwrap_or_else(|| ui.max_rect().right_top());
+                    let items = [
+                        ("自动", 0),
+                        ("UTF-8", 1),
+                        ("GBK", 2),
+                        ("Big5", 3),
+                        ("Shift-JIS", 4),
+                        ("CP437", 5),
+                    ];
+                    if let Some(index) = show_context_menu(ui.ctx(), position, &items) {
+                        outcome.reopen_encoding = Some(encoding_setting(index));
+                    }
+                }
+                response.on_hover_text("点击切换文件名编码");
 
                 let (rect, response) =
                     ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
@@ -128,6 +158,17 @@ pub fn show_status_bar(
     );
 
     outcome
+}
+
+fn encoding_setting(index: usize) -> EncodingSetting {
+    match index {
+        1 => EncodingSetting::Utf8,
+        2 => EncodingSetting::Gbk,
+        3 => EncodingSetting::Big5,
+        4 => EncodingSetting::ShiftJis,
+        5 => EncodingSetting::Cp437,
+        _ => EncodingSetting::Auto,
+    }
 }
 
 /// 固定 22px 高的 segment 按钮，保证整条状态栏的中线一致。

@@ -1,8 +1,10 @@
-//! 密码输入与通用确认对话框。
+//! 密码输入、右键动作确认与可执行文件运行确认对话框。
 
-use zex_app::ExtractRequest;
+use zex_app::{ConflictSetting, EncodingSetting, ExtractRequest};
 
-/// 等待用户输入密码的请求。
+use crate::jobs::{EntryOpenRequest, OpenRequest};
+
+/// 等待用户输入密码的解压请求。
 pub struct PasswordPrompt {
     pub request: ExtractRequest,
     pub input: String,
@@ -20,33 +22,73 @@ pub enum PasswordAction {
 pub struct AskPrompt {
     pub archive: String,
     pub dest: String,
+    pub conflict: ConflictSetting,
+    pub encoding: EncodingSetting,
+    pub open_folder_after: bool,
+}
+
+/// 「先询问」确认后的参数。
+pub struct AskConfirmation {
+    pub conflict: ConflictSetting,
+    pub encoding: EncodingSetting,
+    pub open_folder_after: bool,
 }
 
 /// 询问窗口的动作。
 pub enum AskAction {
     None,
-    Confirm,
     Cancel,
+    Confirm(AskConfirmation),
 }
 
-/// 画出「先询问」窗口。
+/// 画出「先询问」窗口，允许用户改冲突策略、编码与解压后打开文件夹。
 pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
     let mut action = AskAction::None;
+    let mut conflict = prompt.conflict;
+    let mut encoding = prompt.encoding;
+    let mut open_folder_after = prompt.open_folder_after;
 
     egui::Window::new("解压这个压缩包？")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.set_min_width(380.0);
+            ui.set_min_width(400.0);
             ui.label(&prompt.archive);
             ui.label(format!("目标：{}", prompt.dest));
+
+            ui.label("冲突策略");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut conflict, ConflictSetting::Overwrite, "覆盖");
+                ui.selectable_value(&mut conflict, ConflictSetting::Skip, "跳过");
+            });
+
+            ui.label("文件名编码");
+            ui.horizontal(|ui| {
+                for value in [
+                    EncodingSetting::Auto,
+                    EncodingSetting::Utf8,
+                    EncodingSetting::Gbk,
+                    EncodingSetting::Big5,
+                    EncodingSetting::ShiftJis,
+                    EncodingSetting::Cp437,
+                ] {
+                    ui.selectable_value(&mut encoding, value, encoding_label(value));
+                }
+            });
+
+            ui.checkbox(&mut open_folder_after, "解压后打开文件夹");
+
             ui.horizontal(|ui| {
                 if ui.button("取消").clicked() {
                     action = AskAction::Cancel;
                 }
                 if ui.button("解压").clicked() {
-                    action = AskAction::Confirm;
+                    action = AskAction::Confirm(AskConfirmation {
+                        conflict,
+                        encoding,
+                        open_folder_after,
+                    });
                 }
             });
         });
@@ -54,7 +96,7 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
     action
 }
 
-/// 画出密码窗口。
+/// 画出解压密码窗口。
 pub fn show_password_prompt(ctx: &egui::Context, prompt: &mut PasswordPrompt) -> PasswordAction {
     let mut action = PasswordAction::None;
 
@@ -83,4 +125,166 @@ pub fn show_password_prompt(ctx: &egui::Context, prompt: &mut PasswordPrompt) ->
         });
 
     action
+}
+
+/// 可执行条目的运行确认状态。
+pub struct OpenExecutablePrompt {
+    pub archive_name: String,
+    pub entry_path: String,
+    pub error: Option<String>,
+    pub busy: bool,
+}
+
+/// 可执行条目运行窗口的动作。
+pub enum OpenExecutableAction {
+    None,
+    Cancel,
+    RunInTemp,
+    RunInFolder,
+}
+
+/// 画出可执行条目的运行确认框。
+pub fn show_open_executable(
+    ctx: &egui::Context,
+    prompt: &OpenExecutablePrompt,
+) -> OpenExecutableAction {
+    let mut action = OpenExecutableAction::None;
+
+    egui::Window::new("运行该文件")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(420.0);
+            ui.label(&prompt.archive_name);
+            ui.label(&prompt.entry_path);
+            ui.label("归档内文件可能包含不可信内容，运行前请确认。");
+            if let Some(error) = &prompt.error {
+                ui.label(egui::RichText::new(error).color(egui::Color32::from_rgb(200, 60, 60)));
+            }
+            if prompt.busy {
+                ui.label("正在处理，请稍候…");
+            }
+
+            ui.horizontal(|ui| {
+                if ui.button("临时目录运行").clicked() {
+                    action = OpenExecutableAction::RunInTemp;
+                }
+                if ui.button("指定目录运行").clicked() {
+                    action = OpenExecutableAction::RunInFolder;
+                }
+                if ui.button("取消").clicked() {
+                    action = OpenExecutableAction::Cancel;
+                }
+            });
+        });
+
+    action
+}
+
+/// 打开归档的密码提示。
+pub struct OpenPasswordPrompt {
+    pub request: OpenRequest,
+    pub input: String,
+    pub error: String,
+}
+
+/// 打开归档密码窗口的动作。
+pub enum OpenPasswordAction {
+    None,
+    Cancel,
+    Submit(String),
+}
+
+/// 画出打开归档的密码窗口。
+pub fn show_open_password(
+    ctx: &egui::Context,
+    prompt: &mut OpenPasswordPrompt,
+) -> OpenPasswordAction {
+    let mut action = OpenPasswordAction::None;
+
+    egui::Window::new("输入密码")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(320.0);
+            ui.label(&prompt.error);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut prompt.input)
+                    .password(true)
+                    .hint_text("密码"),
+            );
+            response.request_focus();
+
+            ui.horizontal(|ui| {
+                if ui.button("取消").clicked() {
+                    action = OpenPasswordAction::Cancel;
+                }
+                if ui.button("继续").clicked() {
+                    action = OpenPasswordAction::Submit(prompt.input.clone());
+                }
+            });
+        });
+
+    action
+}
+
+/// 打开归档内条目的密码提示。
+pub struct EntryPasswordPrompt {
+    pub request: EntryOpenRequest,
+    pub input: String,
+    pub error: String,
+}
+
+/// 打开条目密码窗口的动作。
+pub enum EntryPasswordAction {
+    None,
+    Cancel,
+    Submit(String),
+}
+
+/// 画出打开归档内条目的密码窗口。
+pub fn show_entry_password(
+    ctx: &egui::Context,
+    prompt: &mut EntryPasswordPrompt,
+) -> EntryPasswordAction {
+    let mut action = EntryPasswordAction::None;
+
+    egui::Window::new("输入密码")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(320.0);
+            ui.label(&prompt.error);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut prompt.input)
+                    .password(true)
+                    .hint_text("密码"),
+            );
+            response.request_focus();
+
+            ui.horizontal(|ui| {
+                if ui.button("取消").clicked() {
+                    action = EntryPasswordAction::Cancel;
+                }
+                if ui.button("继续").clicked() {
+                    action = EntryPasswordAction::Submit(prompt.input.clone());
+                }
+            });
+        });
+
+    action
+}
+
+fn encoding_label(value: EncodingSetting) -> &'static str {
+    match value {
+        EncodingSetting::Auto => "自动",
+        EncodingSetting::Utf8 => "UTF-8",
+        EncodingSetting::Gbk => "GBK",
+        EncodingSetting::Big5 => "Big5",
+        EncodingSetting::ShiftJis => "Shift-JIS",
+        EncodingSetting::Cp437 => "CP437",
+    }
 }

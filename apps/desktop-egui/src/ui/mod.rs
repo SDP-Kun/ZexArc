@@ -1,3 +1,5 @@
+pub mod breadcrumbs;
+pub mod context_menu;
 pub mod dialogs;
 pub mod file_table;
 pub mod header;

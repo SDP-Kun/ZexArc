@@ -85,6 +85,10 @@ pub fn entries_in_dir(entries: &[Entry], dir: &str) -> Vec<Entry> {
 pub enum TableActivation {
     Open(String),
     Up,
+    /// 右键菜单：光标下的条目路径。
+    ContextMenu {
+        path: String,
+    },
 }
 
 /// 当前目录的父目录；根目录返回空串。
@@ -116,6 +120,7 @@ pub fn show_file_table(
     let name_width = (ui.available_width() - fixed_columns).max(180.0);
 
     TableBuilder::new(ui)
+        .resizable(true)
         .striped(false)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
         .column(Column::initial(name_width).at_least(180.0).clip(true))
@@ -211,7 +216,12 @@ pub fn show_file_table(
                 });
 
                 let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
-                let (clicked, double_clicked) = row_hit(&ctx, row_rect);
+                let (clicked, double_clicked, context) = row_hit(&ctx, row_rect);
+                if context {
+                    activated = Some(TableActivation::ContextMenu {
+                        path: entry.path.as_str().to_owned(),
+                    });
+                }
                 if clicked {
                     *selected = Some(entry.path.as_str().to_owned());
                 }
@@ -230,13 +240,13 @@ fn right_label(ui: &mut egui::Ui, text: &str, color: Color32, size: f32) {
     });
 }
 
-/// 按行矩形和当前指针位置判断单击/双击，不依赖单元格内的交互层级。
-fn row_hit(ctx: &egui::Context, rect: egui::Rect) -> (bool, bool) {
+/// 按行矩形和当前指针位置判断单击/双击/右键，不依赖单元格内的交互层级。
+fn row_hit(ctx: &egui::Context, rect: egui::Rect) -> (bool, bool, bool) {
     let Some(pointer) = ctx.pointer_latest_pos() else {
-        return (false, false);
+        return (false, false, false);
     };
     if !rect.contains(pointer) {
-        return (false, false);
+        return (false, false, false);
     }
     ctx.input(|input| {
         (
@@ -244,6 +254,7 @@ fn row_hit(ctx: &egui::Context, rect: egui::Rect) -> (bool, bool) {
             input
                 .pointer
                 .button_double_clicked(egui::PointerButton::Primary),
+            input.pointer.button_pressed(egui::PointerButton::Secondary),
         )
     })
 }

@@ -5,18 +5,26 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use zex_app::{
-    is_supported_archive, load_settings, resolve_double_click, save_settings, settings_path,
-    ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting, Settings,
-    ViewMode,
+    is_executable_entry, is_supported_archive, load_settings, resolve_double_click, save_settings,
+    settings_path, ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting,
+    LanguageSetting, Settings, ViewMode,
 };
 use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
 
 use crate::fonts::install_cjk_fonts;
-use crate::jobs::{first_archive_arg, spawn_worker, Command, Event};
+use crate::jobs::{
+    first_archive_arg, is_password_error, spawn_worker, Command, EntryOpenMode, EntryOpenRequest,
+    Event, OpenRequest,
+};
 use crate::theme::{apply_theme, palette};
+use crate::ui::breadcrumbs::show_breadcrumbs;
+use crate::ui::context_menu::show_context_menu;
 use crate::ui::dialogs::{
-    show_ask_prompt, show_password_prompt, AskAction, AskPrompt, PasswordAction, PasswordPrompt,
+    show_ask_prompt, show_entry_password, show_open_executable, show_open_password,
+    show_password_prompt, AskAction, AskPrompt, EntryPasswordAction, EntryPasswordPrompt,
+    OpenExecutableAction, OpenExecutablePrompt, OpenPasswordAction, OpenPasswordPrompt,
+    PasswordAction, PasswordPrompt,
 };
 use crate::ui::file_table::{parent_dir, show_file_table, TableActivation};
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
@@ -37,6 +45,14 @@ struct AskState {
     dest: PathBuf,
     conflict: ConflictSetting,
     encoding: EncodingSetting,
+    open_folder_after: bool,
+}
+
+/// 右键菜单状态：条目路径与屏幕坐标。
+#[derive(Clone)]
+struct ContextMenuState {
+    path: String,
+    position: egui::Pos2,
 }
 
 pub struct ZexApp {
@@ -55,6 +71,13 @@ pub struct ZexApp {
     cancel: Option<CancelToken>,
     password: Option<PasswordPrompt>,
     ask: Option<AskState>,
+    open_request: Option<OpenRequest>,
+    open_password: Option<OpenPasswordPrompt>,
+    entry_open: Option<OpenExecutablePrompt>,
+    entry_password: Option<EntryPasswordPrompt>,
+    context_menu: Option<ContextMenuState>,
+    extract_open_folder: bool,
+    encoding_hint: Option<String>,
     dark: bool,
 }
 
@@ -70,7 +93,12 @@ impl ZexApp {
         spawn_worker(command_rx, event_tx, cc.egui_ctx.clone());
 
         if let Some(path) = first_archive_arg(std::env::args().skip(1)) {
-            let _ = command_tx.send(Command::OpenPath(path));
+            let request = OpenRequest {
+                path,
+                password: None,
+                encoding: encoding_slug(settings.default_encoding).map(str::to_owned),
+            };
+            let _ = command_tx.send(Command::OpenPath(request));
         }
 
         Self {
@@ -89,6 +117,13 @@ impl ZexApp {
             cancel: None,
             password: None,
             ask: None,
+            open_request: None,
+            open_password: None,
+            entry_open: None,
+            entry_password: None,
+            context_menu: None,
+            extract_open_folder: false,
+            encoding_hint: None,
             dark,
         }
     }
@@ -100,6 +135,14 @@ impl ZexApp {
         }
     }
 
+    fn archive_name(&self) -> Option<String> {
+        self.listing
+            .as_ref()
+            .and_then(|listing| listing.path.file_name())
+            .and_then(|name| name.to_str())
+            .map(str::to_owned)
+    }
+
     fn drain_events(&mut self) {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
@@ -109,20 +152,80 @@ impl ZexApp {
                     self.selected = None;
                     self.error = None;
                     self.listing = Some(listing);
+                    self.encoding_hint = self
+                        .open_request
+                        .take()
+                        .and_then(|request| request.encoding);
                 }
-                Event::OpenFailed(kind) => {
-                    self.error = Some(format!("打开失败：{kind}"));
+                Event::OpenFailed { kind, request } => {
+                    if is_password_error(&kind) {
+                        let message = if kind == "WrongPassword" {
+                            "密码错误，请重试。"
+                        } else {
+                            "该归档需要密码。"
+                        };
+                        if self.open_password.is_none() {
+                            self.open_password = Some(OpenPasswordPrompt {
+                                request,
+                                input: String::new(),
+                                error: message.to_owned(),
+                            });
+                        } else if let Some(prompt) = self.open_password.as_mut() {
+                            prompt.request = request;
+                            prompt.error = message.to_owned();
+                        }
+                    } else {
+                        self.error = Some(format!("打开失败：{kind}"));
+                    }
+                }
+                Event::EntryOpened => {
+                    self.entry_open = None;
+                    self.entry_password = None;
+                }
+                Event::EntryOpenFailed { kind, request } => {
+                    if is_password_error(&kind) {
+                        let message = if kind == "WrongPassword" {
+                            "密码错误，请重试。"
+                        } else {
+                            "该归档需要密码。"
+                        };
+                        if self.entry_password.is_none() {
+                            self.entry_password = Some(EntryPasswordPrompt {
+                                request,
+                                input: String::new(),
+                                error: message.to_owned(),
+                            });
+                        } else if let Some(prompt) = self.entry_password.as_mut() {
+                            prompt.request = request;
+                            prompt.error = message.to_owned();
+                        }
+                        if let Some(prompt) = self.entry_open.as_mut() {
+                            prompt.busy = false;
+                        }
+                    } else if self.entry_open.is_some() {
+                        if let Some(prompt) = self.entry_open.as_mut() {
+                            prompt.error = Some(format!("打开失败：{kind}"));
+                            prompt.busy = false;
+                        }
+                    } else {
+                        self.error = Some(format!("打开失败：{kind}"));
+                    }
+                }
+                Event::EntryOpenCancelled => {
+                    self.entry_open = None;
                 }
                 Event::ExtractProgress(progress) => {
                     self.extract.apply_progress(progress);
                 }
-                Event::ExtractDone(report) => {
-                    self.extract.apply_done(&report);
+                Event::ExtractDone(event) => {
+                    self.extract.apply_done(&event.report);
                     self.cancel = None;
+                    if event.open_folder_after {
+                        let _ = self.command_tx.send(Command::OpenShell(event.dest));
+                    }
                 }
                 Event::ExtractFailed { kind, request } => {
-                    let password_error =
-                        matches!(kind.as_str(), "PasswordRequired" | "WrongPassword");
+                    let password_error = is_password_error(&kind);
                     self.extract.apply_error(kind.clone());
                     self.cancel = None;
                     if password_error {
@@ -145,37 +248,27 @@ impl ZexApp {
         }
     }
 
-    fn start_extract_dialog(&mut self) {
-        let Some(listing) = &self.listing else {
-            return;
-        };
-        let cancel = CancelToken::new();
-        self.cancel = Some(cancel.clone());
-        self.extract = ExtractUiState {
-            running: true,
-            ..ExtractUiState::default()
-        };
-        let _ = self.command_tx.send(Command::ExtractDialog {
-            archive: listing.path.clone(),
-            entries: None,
-            cancel,
-        });
-    }
-
     /// 按设置执行一次双击动作。
     fn handle_double_click_path(&mut self, path: String) {
         let decision = resolve_double_click(&self.settings.double_click, Path::new(&path), None);
         match decision.action {
             DoubleClickAction::Open => {
-                let _ = self.command_tx.send(Command::OpenPath(PathBuf::from(path)));
+                let request = OpenRequest {
+                    path: PathBuf::from(path),
+                    password: None,
+                    encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
+                };
+                self.open_request = Some(request.clone());
+                let _ = self.command_tx.send(Command::OpenPath(request));
             }
             DoubleClickAction::ExtractHere | DoubleClickAction::ExtractToFolder => {
                 if let Some(dest) = decision.dest {
-                    self.start_extract(
+                    self.start_extract_with(
                         PathBuf::from(path),
                         dest,
                         decision.conflict,
                         decision.encoding,
+                        decision.open_folder_after,
                     );
                 }
             }
@@ -186,6 +279,7 @@ impl ZexApp {
                         dest,
                         conflict: decision.conflict,
                         encoding: decision.encoding,
+                        open_folder_after: decision.open_folder_after,
                     });
                 }
             }
@@ -193,12 +287,39 @@ impl ZexApp {
         }
     }
 
-    fn start_extract(
+    fn start_extract_dialog(&mut self, entries: Option<Vec<String>>) {
+        let Some(listing) = &self.listing else {
+            return;
+        };
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        self.extract = ExtractUiState {
+            running: true,
+            ..ExtractUiState::default()
+        };
+        self.extract_open_folder = self.settings.open_folder_after_extract;
+        let encoding = self
+            .encoding_hint
+            .clone()
+            .or_else(|| encoding_slug(self.settings.default_encoding).map(str::to_owned));
+        let _ = self.command_tx.send(Command::ExtractDialog {
+            archive: listing.path.clone(),
+            entries,
+            password: None,
+            conflict: conflict_policy(self.settings.conflict),
+            encoding,
+            open_folder_after: self.settings.open_folder_after_extract,
+            cancel,
+        });
+    }
+
+    fn start_extract_with(
         &mut self,
         archive: PathBuf,
         dest: PathBuf,
         conflict: ConflictSetting,
         encoding: EncodingSetting,
+        open_folder_after: bool,
     ) {
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
@@ -206,6 +327,7 @@ impl ZexApp {
             running: true,
             ..ExtractUiState::default()
         };
+        self.extract_open_folder = open_folder_after;
         let request = zex_app::ExtractRequest {
             archive,
             dest,
@@ -214,7 +336,49 @@ impl ZexApp {
             password: None,
             encoding: encoding_slug(encoding).map(str::to_owned),
         };
-        let _ = self.command_tx.send(Command::Extract { request, cancel });
+        let _ = self.command_tx.send(Command::Extract {
+            request,
+            open_folder_after,
+            cancel,
+        });
+    }
+
+    fn entry_request(&self, path: String, mode: EntryOpenMode) -> Option<EntryOpenRequest> {
+        let listing = self.listing.as_ref()?;
+        Some(EntryOpenRequest {
+            archive: listing.path.clone(),
+            entry: path,
+            mode,
+            password: None,
+            encoding: self.encoding_hint.clone(),
+        })
+    }
+
+    fn dispatch_entry(&mut self, path: String, mode: EntryOpenMode) {
+        let Some(request) = self.entry_request(path, mode) else {
+            return;
+        };
+        let _ = self.command_tx.send(Command::OpenEntry(request));
+    }
+
+    fn dispatch_entry_request(&mut self, request: EntryOpenRequest) {
+        let _ = self.command_tx.send(Command::OpenEntry(request));
+    }
+
+    /// 双击条目：嵌套压缩包开新窗口，可执行文件先确认，普通文件直接打开。
+    fn handle_entry_activation(&mut self, path: String) {
+        if is_supported_archive(Path::new(&path)) {
+            self.dispatch_entry(path, EntryOpenMode::NewWindow);
+        } else if is_executable_entry(&path) {
+            self.entry_open = Some(OpenExecutablePrompt {
+                archive_name: self.archive_name().unwrap_or_default(),
+                entry_path: path,
+                error: None,
+                busy: false,
+            });
+        } else {
+            self.dispatch_entry(path, EntryOpenMode::Temp);
+        }
     }
 
     fn show_overlays(&mut self, ctx: &egui::Context) {
@@ -235,13 +399,17 @@ impl ZexApp {
                 PasswordAction::Submit(password) => {
                     let mut request = prompt.request;
                     request.password = Some(password);
-                    let cancel = CancelToken::new();
-                    self.cancel = Some(cancel.clone());
                     self.extract = ExtractUiState {
                         running: true,
                         ..ExtractUiState::default()
                     };
-                    let _ = self.command_tx.send(Command::Extract { request, cancel });
+                    let cancel = CancelToken::new();
+                    self.cancel = Some(cancel.clone());
+                    let _ = self.command_tx.send(Command::Extract {
+                        request,
+                        open_folder_after: self.extract_open_folder,
+                        cancel,
+                    });
                 }
                 PasswordAction::Cancel => {}
                 PasswordAction::None => {
@@ -250,14 +418,78 @@ impl ZexApp {
             }
         }
 
+        if let Some(mut prompt) = self.open_password.take() {
+            match show_open_password(ctx, &mut prompt) {
+                OpenPasswordAction::Submit(password) => {
+                    prompt.request.password = Some(password);
+                    self.open_request = Some(prompt.request.clone());
+                    let _ = self.command_tx.send(Command::OpenPath(prompt.request));
+                }
+                OpenPasswordAction::Cancel => {}
+                OpenPasswordAction::None => {
+                    self.open_password = Some(prompt);
+                }
+            }
+        }
+
+        if let Some(mut prompt) = self.entry_password.take() {
+            match show_entry_password(ctx, &mut prompt) {
+                EntryPasswordAction::Submit(password) => {
+                    prompt.request.password = Some(password);
+                    self.dispatch_entry_request(prompt.request);
+                }
+                EntryPasswordAction::Cancel => {}
+                EntryPasswordAction::None => {
+                    self.entry_password = Some(prompt);
+                }
+            }
+        }
+
+        if let Some(mut prompt) = self.entry_open.take() {
+            match show_open_executable(ctx, &prompt) {
+                OpenExecutableAction::RunInTemp => {
+                    let entry_path = prompt.entry_path.clone();
+                    prompt.busy = true;
+                    self.dispatch_entry(entry_path, EntryOpenMode::Temp);
+                    self.entry_open = Some(prompt);
+                }
+                OpenExecutableAction::RunInFolder => {
+                    let entry_path = prompt.entry_path.clone();
+                    prompt.busy = true;
+                    if let Some(listing) = self.listing.as_ref() {
+                        let _ = self.command_tx.send(Command::OpenEntryInFolder {
+                            archive: listing.path.clone(),
+                            entry: entry_path,
+                            password: None,
+                            encoding: self.encoding_hint.clone(),
+                        });
+                    }
+                    self.entry_open = Some(prompt);
+                }
+                OpenExecutableAction::Cancel => {}
+                OpenExecutableAction::None => {
+                    self.entry_open = Some(prompt);
+                }
+            }
+        }
+
         if let Some(ask) = self.ask.take() {
             let prompt = AskPrompt {
                 archive: ask.path.display().to_string(),
                 dest: ask.dest.display().to_string(),
+                conflict: ask.conflict,
+                encoding: ask.encoding,
+                open_folder_after: ask.open_folder_after,
             };
             match show_ask_prompt(ctx, &prompt) {
-                AskAction::Confirm => {
-                    self.start_extract(ask.path, ask.dest, ask.conflict, ask.encoding);
+                AskAction::Confirm(confirmation) => {
+                    self.start_extract_with(
+                        ask.path,
+                        ask.dest,
+                        confirmation.conflict,
+                        confirmation.encoding,
+                        confirmation.open_folder_after,
+                    );
                 }
                 AskAction::Cancel => {}
                 AskAction::None => {
@@ -266,32 +498,7 @@ impl ZexApp {
             }
         }
     }
-}
 
-fn conflict_policy(conflict: ConflictSetting) -> ConflictPolicy {
-    match conflict {
-        ConflictSetting::Overwrite => ConflictPolicy::Overwrite,
-        ConflictSetting::Skip => ConflictPolicy::Skip,
-    }
-}
-
-fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {
-    match encoding {
-        EncodingSetting::Auto => None,
-        EncodingSetting::Utf8 => Some("utf-8"),
-        EncodingSetting::Gbk => Some("gbk"),
-        EncodingSetting::Big5 => Some("big5"),
-        EncodingSetting::ShiftJis => Some("shift-jis"),
-        EncodingSetting::Cp437 => Some("cp437"),
-    }
-}
-
-/// 默认只展开压缩包根节点。
-fn first_level_dirs(_listing: &ArchiveListing) -> HashSet<String> {
-    HashSet::from([String::new()])
-}
-
-impl ZexApp {
     fn draw(&mut self, ui: &mut egui::Ui) {
         self.drain_events();
         let dark = ui.ctx().theme() == egui::Theme::Dark;
@@ -301,8 +508,14 @@ impl ZexApp {
         }
         let p = palette(ui.ctx());
 
-        while let Ok(path) = self.forward_rx.try_recv() {
-            self.handle_double_click_path(path);
+        while let Ok(message) = self.forward_rx.try_recv() {
+            if message == zex_app::SHOW_SENTINEL {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            } else {
+                self.handle_double_click_path(message);
+            }
         }
 
         // 拖入归档：只取第一个受支持的路径。
@@ -315,16 +528,15 @@ impl ZexApp {
                 .collect()
         });
         if let Some(path) = dropped.into_iter().find(|path| is_supported_archive(path)) {
-            let _ = self.command_tx.send(Command::OpenPath(path));
+            let _ = self.command_tx.send(Command::OpenPath(OpenRequest {
+                path,
+                password: None,
+                encoding: self.encoding_hint.clone(),
+            }));
         }
 
         let brand = self.brand();
-        let archive_name = self
-            .listing
-            .as_ref()
-            .and_then(|listing| listing.path.file_name())
-            .and_then(|name| name.to_str())
-            .map(str::to_owned);
+        let archive_name = self.archive_name();
         let header_state = HeaderState {
             brand,
             language: self.settings.language,
@@ -348,29 +560,38 @@ impl ZexApp {
                 let rect = ui.max_rect();
                 ui.painter()
                     .hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, p.border));
-                let entries = self
-                    .listing
-                    .as_ref()
-                    .map(|listing| listing.entries.as_slice())
-                    .unwrap_or(&[]);
-                let encoding = self
-                    .listing
-                    .as_ref()
-                    .map(|listing| listing.encoding.clone())
-                    .unwrap_or_else(|| "auto".to_owned());
-                let outcome = show_status_bar(
-                    ui,
-                    entries,
-                    &encoding,
-                    &mut self.view_mode,
-                    &mut self.settings,
-                );
-                if outcome.open_settings {
+                let status_outcome = {
+                    let entries = self
+                        .listing
+                        .as_ref()
+                        .map(|listing| listing.entries.as_slice())
+                        .unwrap_or(&[]);
+                    show_status_bar(
+                        ui,
+                        entries,
+                        self.encoding_hint.as_deref(),
+                        self.listing.is_some(),
+                        &mut self.view_mode,
+                        &mut self.settings,
+                    )
+                };
+                if status_outcome.open_settings {
                     self.view = View::Settings;
                 }
-                if outcome.changed {
+                if status_outcome.changed {
                     let _ = save_settings(&settings_path(), &self.settings);
                     apply_theme(ui.ctx(), self.settings.theme);
+                }
+                if let Some(encoding) = status_outcome.reopen_encoding {
+                    if let Some(listing) = self.listing.as_ref() {
+                        let request = OpenRequest {
+                            path: listing.path.clone(),
+                            password: None,
+                            encoding: encoding_slug(encoding).map(str::to_owned),
+                        };
+                        self.open_request = Some(request.clone());
+                        let _ = self.command_tx.send(Command::OpenPath(request));
+                    }
                 }
             });
 
@@ -390,7 +611,7 @@ impl ZexApp {
             HeaderAction::Open => {
                 let _ = self.command_tx.send(Command::OpenDialog);
             }
-            HeaderAction::Extract => self.start_extract_dialog(),
+            HeaderAction::Extract => self.start_extract_dialog(None),
             HeaderAction::Minimize => {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -459,20 +680,19 @@ impl ZexApp {
                     }
 
                     if let Some(listing) = &self.listing {
+                        let archive_name_for_crumbs = archive_name.as_deref().unwrap_or("archive");
                         egui::Frame::default()
                             .inner_margin(egui::Margin::symmetric(12, 0))
                             .show(ui, |ui| {
                                 ui.set_height(36.0);
                                 ui.horizontal_centered(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(if self.current_dir.is_empty() {
-                                            "根目录"
-                                        } else {
-                                            self.current_dir.as_str()
-                                        })
-                                        .size(12.5)
-                                        .color(p.text2),
-                                    );
+                                    if let Some(target) = show_breadcrumbs(
+                                        ui,
+                                        archive_name_for_crumbs,
+                                        &self.current_dir,
+                                    ) {
+                                        navigate = Some(target);
+                                    }
                                 });
                             });
                         ui.separator();
@@ -492,7 +712,16 @@ impl ZexApp {
                             {
                                 navigate = Some(path);
                             }
-                            Some(TableActivation::Open(_)) => {}
+                            Some(TableActivation::Open(path)) => {
+                                self.handle_entry_activation(path);
+                            }
+                            Some(TableActivation::ContextMenu { path }) => {
+                                let position = ui
+                                    .ctx()
+                                    .pointer_latest_pos()
+                                    .unwrap_or_else(|| ui.max_rect().center());
+                                self.context_menu = Some(ContextMenuState { path, position });
+                            }
                             None => {}
                         }
                     } else {
@@ -506,6 +735,43 @@ impl ZexApp {
         if let Some(path) = navigate {
             self.current_dir = path;
             self.selected = None;
+        }
+
+        if let Some(menu) = self.context_menu.clone() {
+            let entry_is_dir = self
+                .listing
+                .as_ref()
+                .map(|listing| {
+                    let visible =
+                        crate::ui::file_table::entries_in_dir(&listing.entries, &self.current_dir);
+                    visible
+                        .iter()
+                        .any(|entry| entry.path.as_str() == menu.path && entry.is_dir)
+                })
+                .unwrap_or(false);
+            let items: Vec<(&str, usize)> = if entry_is_dir {
+                vec![("解压到…", 0)]
+            } else {
+                vec![("打开", 0), ("解压到…", 1)]
+            };
+            if let Some(chosen) = show_context_menu(ui.ctx(), menu.position, &items) {
+                self.context_menu = None;
+                match chosen {
+                    0 if entry_is_dir => {
+                        self.start_extract_dialog(Some(vec![format!("{}/", menu.path)]));
+                    }
+                    0 => self.handle_entry_activation(menu.path.clone()),
+                    1 => {
+                        let selection = if entry_is_dir {
+                            vec![format!("{}/", menu.path)]
+                        } else {
+                            vec![menu.path.clone()]
+                        };
+                        self.start_extract_dialog(Some(selection));
+                    }
+                    _ => {}
+                }
+            }
         }
 
         let ctx = ui.ctx().clone();
@@ -624,4 +890,27 @@ fn native_window_handle(frame: &eframe::Frame) -> Option<isize> {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
     }
+}
+
+fn conflict_policy(conflict: ConflictSetting) -> ConflictPolicy {
+    match conflict {
+        ConflictSetting::Overwrite => ConflictPolicy::Overwrite,
+        ConflictSetting::Skip => ConflictPolicy::Skip,
+    }
+}
+
+fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {
+    match encoding {
+        EncodingSetting::Auto => None,
+        EncodingSetting::Utf8 => Some("utf-8"),
+        EncodingSetting::Gbk => Some("gbk"),
+        EncodingSetting::Big5 => Some("big5"),
+        EncodingSetting::ShiftJis => Some("shift-jis"),
+        EncodingSetting::Cp437 => Some("cp437"),
+    }
+}
+
+/// 默认只展开压缩包根节点。
+fn first_level_dirs(_listing: &ArchiveListing) -> HashSet<String> {
+    HashSet::from([String::new()])
 }
