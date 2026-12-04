@@ -1,6 +1,6 @@
 //! 合并标题栏 + 工具栏，视觉对齐原 React UI。
 
-use egui::{Align, Button, Color32, Layout, RichText, Sense, Stroke, ViewportCommand};
+use egui::{Align, Button, Color32, Layout, RichText, Sense, Stroke};
 use zex_app::LanguageSetting;
 
 use crate::i18n::{t, Key};
@@ -32,16 +32,6 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
     let p = palette(ui.ctx());
     let mut action = HeaderAction::None;
 
-    // 拖拽区先铺在整行底层；按钮随后添加，交互层级更高，能正常点击。
-    let drag_response = ui.interact(
-        ui.max_rect(),
-        ui.scope_id().with("zx-header-drag"),
-        Sense::drag(),
-    );
-    if drag_response.drag_started() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-    }
-
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 52.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -51,7 +41,11 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
             ui.painter().rect_filled(mark_rect, 7.0, p.accent);
             icons::paint_archive_mark(ui.painter(), mark_rect.shrink(6.0), p.accent_contrast);
             ui.add_space(2.0);
-            ui.label(RichText::new(state.brand).size(14.0).strong().color(p.text));
+            let brand = ui.add(
+                egui::Label::new(RichText::new(state.brand).size(14.0).strong().color(p.text))
+                    .sense(Sense::drag()),
+            );
+            begin_window_drag(&brand);
             ui.add_space(8.0);
 
             if zx_button(ui, &p, t(state.language, Key::Open), false, state.can_open).clicked() {
@@ -71,8 +65,19 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
 
             if let Some(name) = state.archive_name {
                 ui.add_space(8.0);
-                ui.label(RichText::new(name).size(12.5).color(p.text2));
+                let title = ui.add(
+                    egui::Label::new(RichText::new(name).size(12.5).color(p.text2))
+                        .sense(Sense::drag()),
+                );
+                begin_window_drag(&title);
             }
+
+            // 标题与窗口按钮之间的空白是拖拽区。
+            let controls_width = 46.0 * 3.0;
+            let drag_width = (ui.available_width() - controls_width).max(0.0);
+            let (_drag_rect, drag_response) =
+                ui.allocate_exact_size(egui::vec2(drag_width, 52.0), Sense::drag());
+            begin_window_drag(&drag_response);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if window_button(ui, &p, WindowGlyph::Close).clicked() {
@@ -89,6 +94,26 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
     );
 
     action
+}
+
+/// 无边框窗口的原生拖动：释放鼠标捕获后发送 `WM_NCLBUTTONDOWN` + `HTCAPTION`。
+fn begin_window_drag(response: &egui::Response) {
+    if !response.drag_started() {
+        return;
+    }
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, ReleaseCapture};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            SendMessageW, HTCAPTION, WM_NCLBUTTONDOWN,
+        };
+
+        unsafe {
+            ReleaseCapture();
+            SendMessageW(GetActiveWindow(), WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        }
+    }
 }
 
 /// 原 UI 的 `.zx-button`：30px 高、1px 边框、6px 圆角。
