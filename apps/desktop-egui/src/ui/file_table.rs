@@ -163,10 +163,13 @@ pub fn show_file_table(
                             row_double = true;
                         }
                     });
-                    let (_, _) = row.col(|_| {});
-                    let (_, _) = row.col(|_| {});
-                    let (_, _) = row.col(|_| {});
-                    let (_, _) = row.col(|_| {});
+                    row.col(|ui| cell_double_click(ui, &mut row_double));
+                    row.col(|ui| cell_double_click(ui, &mut row_double));
+                    row.col(|ui| cell_double_click(ui, &mut row_double));
+                    row.col(|ui| cell_double_click(ui, &mut row_double));
+                    if row.response().interact(Sense::click()).double_clicked() {
+                        row_double = true;
+                    }
                     if row_double {
                         activated = Some(TableActivation::Up);
                     }
@@ -201,56 +204,19 @@ pub fn show_file_table(
                         RichText::new(name).size(13.0).color(p.text)
                     };
                     ui.label(text);
-                    let response = ui.interact(
-                        ui.max_rect(),
-                        ui.scope_id().with("zx-row-click"),
-                        Sense::click(),
-                    );
-                    if response.clicked() {
-                        row_clicked = true;
-                    }
-                    if response.double_clicked() {
-                        row_double = true;
-                    }
+                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
                 row.col(|ui| {
                     right_label(ui, &format_bytes(entry.size), p.text2, 12.0);
-                    if ui
-                        .interact(
-                            ui.max_rect(),
-                            ui.scope_id().with("zx-row-click"),
-                            Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        row_clicked = true;
-                    }
+                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
                 row.col(|ui| {
                     right_label(ui, &format_bytes(entry.compressed), p.text2, 12.0);
-                    if ui
-                        .interact(
-                            ui.max_rect(),
-                            ui.scope_id().with("zx-row-click"),
-                            Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        row_clicked = true;
-                    }
+                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
                 row.col(|ui| {
                     ratio_cell(ui, entry, p.track, p.accent, p.text2);
-                    if ui
-                        .interact(
-                            ui.max_rect(),
-                            ui.scope_id().with("zx-row-click"),
-                            Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        row_clicked = true;
-                    }
+                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
                 row.col(|ui| {
                     right_label(
@@ -262,17 +228,16 @@ pub fn show_file_table(
                         p.text2,
                         12.0,
                     );
-                    if ui
-                        .interact(
-                            ui.max_rect(),
-                            ui.scope_id().with("zx-row-click"),
-                            Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        row_clicked = true;
-                    }
+                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
+
+                let row_response = row.response().interact(Sense::click());
+                if row_response.clicked() {
+                    row_clicked = true;
+                }
+                if row_response.double_clicked() {
+                    row_double = true;
+                }
 
                 if row_clicked {
                     *selected = Some(entry.path.as_str().to_owned());
@@ -290,6 +255,25 @@ fn right_label(ui: &mut egui::Ui, text: &str, color: Color32, size: f32) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.label(RichText::new(text).size(size).color(color));
     });
+}
+
+fn cell_click(ui: &mut egui::Ui, clicked: &mut bool, double: &mut bool) {
+    let response = ui.interact(
+        ui.max_rect(),
+        ui.scope_id().with("zx-row-click"),
+        Sense::click(),
+    );
+    *clicked |= response.clicked();
+    *double |= response.double_clicked();
+}
+
+fn cell_double_click(ui: &mut egui::Ui, double: &mut bool) {
+    let response = ui.interact(
+        ui.max_rect(),
+        ui.scope_id().with("zx-row-click"),
+        Sense::click(),
+    );
+    *double |= response.double_clicked();
 }
 
 /// 40×3 的压缩率条 + 百分比。
