@@ -2,6 +2,7 @@
 
 mod app;
 mod fonts;
+mod jobs;
 mod theme;
 mod ui;
 
