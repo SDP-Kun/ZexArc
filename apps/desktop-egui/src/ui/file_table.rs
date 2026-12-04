@@ -1,5 +1,6 @@
 //! 虚拟化文件表，视觉对齐原 React UI。
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use egui::{Align, Color32, Layout, RichText, Sense};
@@ -29,29 +30,86 @@ pub fn visible_range(
     first..end
 }
 
-/// 当前目录的直接子项（目录条目与文件条目）。
-pub fn entries_in_dir<'a>(entries: &'a [Entry], dir: &str) -> Vec<&'a Entry> {
-    entries
-        .iter()
-        .filter(|entry| {
-            let path = entry.path.as_str();
-            if dir.is_empty() {
-                !path.contains('/')
+/// 当前目录的直接子项；缺失的目录条目会从更深路径补出来。
+pub fn entries_in_dir(entries: &[Entry], dir: &str) -> Vec<Entry> {
+    let mut result = Vec::new();
+    let mut seen_dirs = HashSet::new();
+
+    for entry in entries {
+        let path = entry.path.as_str();
+        let rest = if dir.is_empty() {
+            path
+        } else if let Some(rest) = path
+            .strip_prefix(dir)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            rest
+        } else {
+            continue;
+        };
+
+        if rest.is_empty() {
+            continue;
+        }
+
+        if let Some((child, _)) = rest.split_once('/') {
+            let child_path = if dir.is_empty() {
+                child.to_owned()
             } else {
-                path.strip_prefix(dir)
-                    .is_some_and(|rest| rest.starts_with('/') && !rest[1..].contains('/'))
+                format!("{dir}/{child}")
+            };
+            if seen_dirs.insert(child_path.clone()) {
+                result.push(Entry {
+                    path: zex_core::ArcPath::parse(&child_path)
+                        .expect("child path comes from a validated archive path"),
+                    size: None,
+                    compressed: None,
+                    mtime: None,
+                    mtime_kind: zex_core::MtimeKind::Unix,
+                    is_dir: true,
+                    encrypted: false,
+                });
             }
-        })
-        .collect()
+        } else {
+            if entry.is_dir && !seen_dirs.insert(path.to_owned()) {
+                continue;
+            }
+            result.push(entry.clone());
+        }
+    }
+
+    result
 }
 
-/// 画出文件表；返回被双击的条目路径。
+/// 文件表里的激活动作。
+pub enum TableActivation {
+    Open(String),
+    Up,
+}
+
+/// 当前目录的父目录；根目录返回空串。
+pub fn parent_dir(dir: &str) -> String {
+    match dir.rsplit_once('/') {
+        Some((parent, _)) => parent.to_owned(),
+        None => String::new(),
+    }
+}
+
+/// 只显示条目自身的名字，不展开为 `docs/a.txt`。
+fn display_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// 画出文件表；返回被双击的条目。
 pub fn show_file_table(
     ui: &mut egui::Ui,
-    entries: &[&Entry],
+    entries: &[Entry],
+    current_dir: &str,
     selected: &mut Option<String>,
-) -> Option<String> {
+) -> Option<TableActivation> {
     let p = palette(ui.ctx());
+    let has_parent = !current_dir.is_empty();
+    let row_count = entries.len() + usize::from(has_parent);
     let mut activated = None;
 
     TableBuilder::new(ui)
@@ -81,8 +139,31 @@ pub fn show_file_table(
             });
         })
         .body(|body| {
-            body.rows(32.0, entries.len(), |mut row| {
-                let entry = entries[row.index()];
+            body.rows(32.0, row_count, |mut row| {
+                let index = row.index();
+
+                // 第一行固定是「向上一层」。
+                if has_parent && index == 0 {
+                    row.col(|ui| {
+                        ui.add_space(2.0);
+                        let (icon_rect, _) =
+                            ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
+                        icons::paint_folder(ui.painter(), icon_rect, p.text2);
+                        ui.add_space(6.0);
+                        let response = ui
+                            .selectable_label(false, RichText::new("..").size(13.0).color(p.text));
+                        if response.double_clicked() {
+                            activated = Some(TableActivation::Up);
+                        }
+                    });
+                    row.col(|_| {});
+                    row.col(|_| {});
+                    row.col(|_| {});
+                    row.col(|_| {});
+                    return;
+                }
+
+                let entry = &entries[index - usize::from(has_parent)];
                 let is_selected = selected.as_deref() == Some(entry.path.as_str());
 
                 row.col(|ui| {
@@ -95,20 +176,23 @@ pub fn show_file_table(
                         icons::paint_file(ui.painter(), icon_rect, p.text2);
                     }
                     ui.add_space(6.0);
+                    let name = display_name(entry.path.as_str());
                     let name = if entry.is_dir {
-                        RichText::new(entry.path.as_str())
-                            .size(13.0)
-                            .strong()
-                            .color(p.text)
+                        format!("{name}/")
                     } else {
-                        RichText::new(entry.path.as_str()).size(13.0).color(p.text)
+                        name.to_owned()
                     };
-                    let response = ui.selectable_label(is_selected, name);
+                    let text = if entry.is_dir {
+                        RichText::new(name).size(13.0).strong().color(p.text)
+                    } else {
+                        RichText::new(name).size(13.0).color(p.text)
+                    };
+                    let response = ui.selectable_label(is_selected, text);
                     if response.clicked() {
                         *selected = Some(entry.path.as_str().to_owned());
                     }
                     if response.double_clicked() {
-                        activated = Some(entry.path.as_str().to_owned());
+                        activated = Some(TableActivation::Open(entry.path.as_str().to_owned()));
                     }
                 });
                 row.col(|ui| {
@@ -224,15 +308,28 @@ mod tests {
         ];
 
         let root: Vec<_> = entries_in_dir(&entries, "")
-            .into_iter()
-            .map(|entry| entry.path.as_str())
+            .iter()
+            .map(|entry| entry.path.as_str().to_owned())
             .collect();
         assert_eq!(root, vec!["docs", "readme.txt"]);
 
         let docs: Vec<_> = entries_in_dir(&entries, "docs")
-            .into_iter()
-            .map(|entry| entry.path.as_str())
+            .iter()
+            .map(|entry| entry.path.as_str().to_owned())
             .collect();
         assert_eq!(docs, vec!["docs/a.txt", "docs/nested"]);
+    }
+
+    #[test]
+    fn moves_to_the_parent_directory() {
+        assert_eq!(parent_dir("docs/nested"), "docs");
+        assert_eq!(parent_dir("docs"), "");
+        assert_eq!(parent_dir(""), "");
+    }
+
+    #[test]
+    fn shows_only_the_entry_name() {
+        assert_eq!(display_name("docs/a.txt"), "a.txt");
+        assert_eq!(display_name("readme.txt"), "readme.txt");
     }
 }

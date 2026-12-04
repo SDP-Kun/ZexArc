@@ -18,7 +18,7 @@ use crate::theme::{apply_theme, palette};
 use crate::ui::dialogs::{
     show_ask_prompt, show_password_prompt, AskAction, AskPrompt, PasswordAction, PasswordPrompt,
 };
-use crate::ui::file_table::show_file_table;
+use crate::ui::file_table::{parent_dir, show_file_table, TableActivation};
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
 use crate::ui::progress::{show_progress, ExtractUiState, ProgressAction};
 use crate::ui::settings::{show_settings, SettingsAction};
@@ -409,7 +409,7 @@ impl ZexApp {
             _ => {}
         }
 
-        if matches!(self.view, View::Archive) {
+        if matches!(self.view, View::Archive) && self.view_mode == ViewMode::Tree {
             if let Some(listing) = &self.listing {
                 let nodes = build_tree(
                     &listing.entries,
@@ -481,14 +481,20 @@ impl ZexApp {
                             &listing.entries,
                             &self.current_dir,
                         );
-                        if let Some(path) = show_file_table(ui, &visible, &mut self.selected) {
-                            if listing
-                                .entries
-                                .iter()
-                                .any(|entry| entry.path.as_str() == path && entry.is_dir)
-                            {
-                                navigate = Some(path);
+                        match show_file_table(ui, &visible, &self.current_dir, &mut self.selected) {
+                            Some(TableActivation::Up) => {
+                                navigate = Some(parent_dir(&self.current_dir));
                             }
+                            Some(TableActivation::Open(path)) => {
+                                if listing
+                                    .entries
+                                    .iter()
+                                    .any(|entry| entry.path.as_str() == path && entry.is_dir)
+                                {
+                                    navigate = Some(path);
+                                }
+                            }
+                            None => {}
                         }
                     } else {
                         ui.centered_and_justified(|ui| {
