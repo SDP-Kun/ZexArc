@@ -286,18 +286,9 @@ fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {
     }
 }
 
-/// 默认展开第一层目录，让树一打开就能看到内容。
-fn first_level_dirs(listing: &ArchiveListing) -> HashSet<String> {
-    let mut expanded = HashSet::new();
-    for entry in &listing.entries {
-        let path = entry.path.as_str();
-        if let Some((first, rest)) = path.split_once('/') {
-            if !rest.is_empty() {
-                expanded.insert(first.to_owned());
-            }
-        }
-    }
-    expanded
+/// 默认只展开压缩包根节点。
+fn first_level_dirs(_listing: &ArchiveListing) -> HashSet<String> {
+    HashSet::from([String::new()])
 }
 
 impl ZexApp {
@@ -420,7 +411,10 @@ impl ZexApp {
 
         if matches!(self.view, View::Archive) {
             if let Some(listing) = &self.listing {
-                let nodes = build_tree(&listing.entries);
+                let nodes = build_tree(
+                    &listing.entries,
+                    archive_name.as_deref().unwrap_or("archive"),
+                );
                 egui::Panel::left("zx-tree")
                     .exact_size(220.0)
                     .resizable(false)

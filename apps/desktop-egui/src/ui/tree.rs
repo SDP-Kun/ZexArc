@@ -13,29 +13,32 @@ pub struct TreeNode {
     pub is_dir: bool,
 }
 
-/// 按归档顺序构建扁平节点列表；缺失的父目录会补出来。
-pub fn build_tree(entries: &[Entry]) -> Vec<TreeNode> {
-    let mut nodes = Vec::new();
+/// 构建目录树：根节点是打开的压缩包，下面只包含目录。
+pub fn build_tree(entries: &[Entry], archive_name: &str) -> Vec<TreeNode> {
+    let mut nodes = vec![TreeNode {
+        name: archive_name.to_owned(),
+        path: String::new(),
+        depth: 0,
+        is_dir: true,
+    }];
     let mut seen_dirs = HashSet::new();
 
     for entry in entries {
         let path = entry.path.as_str();
         let parts: Vec<&str> = path.split('/').collect();
-        for (index, part) in parts.iter().enumerate() {
-            let is_last = index + 1 == parts.len();
+        // 文件只贡献它所在的目录链；文件本身不进树。
+        let dir_count = if entry.is_dir {
+            parts.len()
+        } else {
+            parts.len().saturating_sub(1)
+        };
+        for (index, part) in parts[..dir_count].iter().enumerate() {
             let node_path = parts[..=index].join("/");
-            if is_last && !entry.is_dir {
+            if seen_dirs.insert(node_path.clone()) {
                 nodes.push(TreeNode {
                     name: (*part).to_owned(),
                     path: node_path,
-                    depth: index,
-                    is_dir: false,
-                });
-            } else if seen_dirs.insert(node_path.clone()) {
-                nodes.push(TreeNode {
-                    name: (*part).to_owned(),
-                    path: node_path,
-                    depth: index,
+                    depth: index + 1,
                     is_dir: true,
                 });
             }
@@ -148,21 +151,27 @@ mod tests {
     }
 
     #[test]
-    fn builds_nested_tree_in_archive_order() {
+    fn builds_directory_tree_under_archive_root() {
         let entries = vec![
             entry("docs", true),
             entry("docs/a.txt", false),
+            entry("docs/nested", true),
+            entry("docs/nested/b.txt", false),
             entry("readme.txt", false),
         ];
 
-        let tree = build_tree(&entries);
+        let tree = build_tree(&entries, "sample.zip");
 
         assert_eq!(
-            tree.iter().map(|node| node.depth).collect::<Vec<_>>(),
-            vec![0, 1, 0]
+            tree.iter()
+                .map(|node| node.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["sample.zip", "docs", "nested"]
         );
-        assert_eq!(tree[1].name, "a.txt");
-        assert_eq!(tree[1].path, "docs/a.txt");
+        assert_eq!(
+            tree.iter().map(|node| node.depth).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
     }
 
     #[test]
@@ -170,16 +179,18 @@ mod tests {
         let entries = vec![
             entry("docs", true),
             entry("docs/a.txt", false),
-            entry("readme.txt", false),
+            entry("docs/nested", true),
+            entry("docs/nested/b.txt", false),
         ];
-        let tree = build_tree(&entries);
+        let tree = build_tree(&entries, "sample.zip");
         let mut expanded = HashSet::new();
 
-        let visible = visible_nodes(&tree, &expanded);
-        assert_eq!(visible.len(), 2);
+        assert_eq!(visible_nodes(&tree, &expanded).len(), 1);
+
+        expanded.insert(String::new());
+        assert_eq!(visible_nodes(&tree, &expanded).len(), 2);
 
         expanded.insert("docs".to_owned());
-        let visible = visible_nodes(&tree, &expanded);
-        assert_eq!(visible.len(), 3);
+        assert_eq!(visible_nodes(&tree, &expanded).len(), 3);
     }
 }
