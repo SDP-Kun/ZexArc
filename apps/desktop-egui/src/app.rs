@@ -486,8 +486,7 @@ impl ZexApp {
                                 navigate = Some(parent_dir(&self.current_dir));
                             }
                             Some(TableActivation::Open(path))
-                                if listing
-                                    .entries
+                                if visible
                                     .iter()
                                     .any(|entry| entry.path.as_str() == path && entry.is_dir) =>
                             {
