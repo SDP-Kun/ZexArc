@@ -28,8 +28,9 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ZexArch")
-            .with_inner_size([1100.0, 720.0])
+            .with_inner_size([1000.0, 640.0])
             .with_min_inner_size([860.0, 520.0])
+            .with_maximized(true)
             .with_decorations(false),
         ..Default::default()
     };

@@ -157,6 +157,7 @@ fn segment(ui: &mut egui::Ui, border: Color32, contents: impl FnOnce(&mut egui::
         .inner_margin(egui::Margin::symmetric(2, 1))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
             ui.horizontal(contents);
         });
 }
