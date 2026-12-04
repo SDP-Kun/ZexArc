@@ -199,7 +199,11 @@ pub fn show_file_table(
                 });
                 row.col(|ui| {
                     if ui
-                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .interact(
+                            ui.max_rect(),
+                            ui.scope_id().with("zx-row-click"),
+                            Sense::click(),
+                        )
                         .clicked()
                     {
                         row_clicked = true;
@@ -208,7 +212,11 @@ pub fn show_file_table(
                 });
                 row.col(|ui| {
                     if ui
-                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .interact(
+                            ui.max_rect(),
+                            ui.scope_id().with("zx-row-click"),
+                            Sense::click(),
+                        )
                         .clicked()
                     {
                         row_clicked = true;
@@ -217,7 +225,11 @@ pub fn show_file_table(
                 });
                 row.col(|ui| {
                     if ui
-                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .interact(
+                            ui.max_rect(),
+                            ui.scope_id().with("zx-row-click"),
+                            Sense::click(),
+                        )
                         .clicked()
                     {
                         row_clicked = true;
@@ -226,7 +238,11 @@ pub fn show_file_table(
                 });
                 row.col(|ui| {
                     if ui
-                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .interact(
+                            ui.max_rect(),
+                            ui.scope_id().with("zx-row-click"),
+                            Sense::click(),
+                        )
                         .clicked()
                     {
                         row_clicked = true;
