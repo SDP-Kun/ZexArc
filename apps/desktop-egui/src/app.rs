@@ -343,9 +343,9 @@ impl ZexApp {
         };
 
         egui::Panel::bottom("zx-status")
-            .default_size(36.0)
-            .min_size(36.0)
-            .max_size(36.0)
+            .default_size(32.0)
+            .min_size(32.0)
+            .max_size(32.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(

@@ -1,11 +1,11 @@
 //! 状态栏：条目统计 + 右侧偏好控件。
 
-use egui::{Align, Layout, RichText, Sense, Stroke};
+use egui::{Align, Color32, Layout, RichText, Sense, Stroke};
 use zex_app::{LanguageSetting, Settings, ThemeSetting, ViewMode};
 use zex_core::Entry;
 
 use crate::i18n::{t, Key};
-use crate::theme::palette;
+use crate::theme::{palette, Palette};
 use crate::ui::icons;
 
 use super::format_bytes;
@@ -68,7 +68,7 @@ pub fn show_status_bar(
                 );
 
                 let (rect, response) =
-                    ui.allocate_exact_size(egui::vec2(22.0, 20.0), Sense::click());
+                    ui.allocate_exact_size(egui::vec2(22.0, 22.0), Sense::click());
                 if response.hovered() {
                     ui.painter().rect_filled(rect, 5.0, p.hover);
                 }
@@ -79,78 +79,47 @@ pub fn show_status_bar(
                 response.on_hover_text(t(settings.language, Key::Settings));
 
                 segment(ui, p.border, |ui| {
-                    if ui
-                        .selectable_label(
-                            settings.language == LanguageSetting::ZhCn,
-                            RichText::new("中文").size(11.5),
-                        )
-                        .clicked()
+                    if segment_button(ui, &p, "中文", settings.language == LanguageSetting::ZhCn)
                     {
                         settings.language = LanguageSetting::ZhCn;
                         outcome.changed = true;
                     }
-                    if ui
-                        .selectable_label(
-                            settings.language == LanguageSetting::En,
-                            RichText::new("EN").size(11.5),
-                        )
-                        .clicked()
-                    {
+                    if segment_button(ui, &p, "EN", settings.language == LanguageSetting::En) {
                         settings.language = LanguageSetting::En;
                         outcome.changed = true;
                     }
                 });
 
                 segment(ui, p.border, |ui| {
-                    if ui
-                        .selectable_label(
-                            settings.theme == ThemeSetting::System,
-                            RichText::new("自动").size(11.5),
-                        )
-                        .clicked()
-                    {
+                    if segment_button(ui, &p, "自动", settings.theme == ThemeSetting::System) {
                         settings.theme = ThemeSetting::System;
                         outcome.changed = true;
                     }
-                    if ui
-                        .selectable_label(
-                            settings.theme == ThemeSetting::Light,
-                            RichText::new("浅").size(11.5),
-                        )
-                        .clicked()
-                    {
+                    if segment_button(ui, &p, "浅", settings.theme == ThemeSetting::Light) {
                         settings.theme = ThemeSetting::Light;
                         outcome.changed = true;
                     }
-                    if ui
-                        .selectable_label(
-                            settings.theme == ThemeSetting::Dark,
-                            RichText::new("深").size(11.5),
-                        )
-                        .clicked()
-                    {
+                    if segment_button(ui, &p, "深", settings.theme == ThemeSetting::Dark) {
                         settings.theme = ThemeSetting::Dark;
                         outcome.changed = true;
                     }
                 });
 
                 segment(ui, p.border, |ui| {
-                    if ui
-                        .selectable_label(
-                            *view_mode == ViewMode::Tree,
-                            RichText::new(t(settings.language, Key::ViewTree)).size(11.5),
-                        )
-                        .clicked()
-                    {
+                    if segment_button(
+                        ui,
+                        &p,
+                        t(settings.language, Key::ViewTree),
+                        *view_mode == ViewMode::Tree,
+                    ) {
                         *view_mode = ViewMode::Tree;
                     }
-                    if ui
-                        .selectable_label(
-                            *view_mode == ViewMode::Browser,
-                            RichText::new(t(settings.language, Key::ViewBrowser)).size(11.5),
-                        )
-                        .clicked()
-                    {
+                    if segment_button(
+                        ui,
+                        &p,
+                        t(settings.language, Key::ViewBrowser),
+                        *view_mode == ViewMode::Browser,
+                    ) {
                         *view_mode = ViewMode::Browser;
                     }
                 });
@@ -161,8 +130,27 @@ pub fn show_status_bar(
     outcome
 }
 
+/// 固定 22px 高的 segment 按钮，保证整条状态栏的中线一致。
+fn segment_button(ui: &mut egui::Ui, p: &Palette, label: &str, selected: bool) -> bool {
+    let text = RichText::new(label)
+        .size(11.5)
+        .color(if selected { p.accent } else { p.text2 });
+    ui.add(
+        egui::Button::new(text)
+            .frame(false)
+            .min_size(egui::vec2(0.0, 22.0))
+            .corner_radius(4)
+            .fill(if selected {
+                p.accent_soft
+            } else {
+                Color32::TRANSPARENT
+            }),
+    )
+    .clicked()
+}
+
 /// 原 UI 的 `.zx-segment` 外观。
-fn segment(ui: &mut egui::Ui, border: egui::Color32, contents: impl FnOnce(&mut egui::Ui)) {
+fn segment(ui: &mut egui::Ui, border: Color32, contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::default()
         .stroke(Stroke::new(1.0, border))
         .corner_radius(5)
