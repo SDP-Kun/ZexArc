@@ -95,6 +95,8 @@ fn style_common() -> egui::Style {
     style.spacing.button_padding = egui::vec2(10.0, 6.0);
     style.spacing.window_margin = egui::Margin::same(12);
     style.spacing.menu_margin = egui::Margin::same(6);
+    // 桌面壳里的文字都是界面文案，不需要像网页那样可选中。
+    style.interaction.selectable_labels = false;
     style.text_styles = [
         (TextStyle::Small, FontId::proportional(11.0)),
         (TextStyle::Body, FontId::proportional(13.0)),
