@@ -514,7 +514,8 @@ impl ZexApp {
 }
 
 impl eframe::App for ZexApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        enable_native_resize(frame);
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::default()
@@ -522,5 +523,105 @@ impl eframe::App for ZexApp {
                     .inner_margin(egui::Margin::same(0)),
             )
             .show(ui, |ui| self.draw(ui));
+    }
+}
+
+/// 给无边框窗口补上原生可缩放边框，让 Windows 处理边缘拖动。
+fn enable_native_resize(frame: &eframe::Frame) {
+    #[cfg(windows)]
+    {
+        use std::sync::Once;
+        use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_STYLE, SWP_FRAMECHANGED, SWP_NOMOVE,
+            SWP_NOSIZE, SWP_NOZORDER, WS_THICKFRAME,
+        };
+
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| {
+            let Some(hwnd) = native_window_handle(frame) else {
+                return;
+            };
+            let hwnd = hwnd as *mut std::ffi::c_void;
+            unsafe {
+                let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                SetWindowLongW(hwnd, GWL_STYLE, (style | WS_THICKFRAME) as i32);
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
+                SetWindowSubclass(hwnd, Some(resize_subclass), 1, 0);
+            }
+        });
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn resize_subclass(
+    hwnd: *mut std::ffi::c_void,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _id: usize,
+    _data: usize,
+) -> isize {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::Shell::DefSubclassProc;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, HTBOTTOM, HTBOTTOMLEFT, HTBOTTOMRIGHT, HTCLIENT, HTLEFT, HTRIGHT, HTTOP,
+        HTTOPLEFT, HTTOPRIGHT, WM_NCHITTEST,
+    };
+
+    if msg == WM_NCHITTEST {
+        let result = DefSubclassProc(hwnd, msg, wparam, lparam);
+        if result == HTCLIENT as isize {
+            let x = (lparam & 0xffff) as u16 as i16 as i32;
+            let y = ((lparam >> 16) & 0xffff) as u16 as i16 as i32;
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut rect) != 0 {
+                let grip = 8;
+                let left = x - rect.left < grip;
+                let right = rect.right - x < grip;
+                let top = y - rect.top < grip;
+                let bottom = rect.bottom - y < grip;
+                let hit_test = match (left, right, top, bottom) {
+                    (true, _, true, _) => HTTOPLEFT,
+                    (_, true, true, _) => HTTOPRIGHT,
+                    (true, _, _, true) => HTBOTTOMLEFT,
+                    (_, true, _, true) => HTBOTTOMRIGHT,
+                    (true, _, _, _) => HTLEFT,
+                    (_, true, _, _) => HTRIGHT,
+                    (_, _, true, _) => HTTOP,
+                    (_, _, _, true) => HTBOTTOM,
+                    _ => HTCLIENT,
+                };
+                if hit_test != HTCLIENT {
+                    return hit_test as isize;
+                }
+            }
+        }
+        return result;
+    }
+
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+/// 取 eframe 窗口的原生 HWND。
+fn native_window_handle(frame: &eframe::Frame) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match frame.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
+        _ => None,
     }
 }

@@ -30,7 +30,6 @@ fn main() -> eframe::Result {
             .with_title("ZexArch")
             .with_inner_size([1000.0, 640.0])
             .with_min_inner_size([860.0, 520.0])
-            .with_maximized(true)
             .with_decorations(false),
         ..Default::default()
     };

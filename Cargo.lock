@@ -3448,6 +3448,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "raw-window-handle",
  "rfd",
  "tempfile",
  "time",
