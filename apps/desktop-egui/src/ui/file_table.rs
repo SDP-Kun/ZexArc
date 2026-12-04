@@ -25,13 +25,29 @@ pub fn visible_range(
     first..end
 }
 
-/// 画出文件表；返回被点击的条目路径。
+/// 当前目录的直接子项（目录条目与文件条目）。
+pub fn entries_in_dir<'a>(entries: &'a [Entry], dir: &str) -> Vec<&'a Entry> {
+    entries
+        .iter()
+        .filter(|entry| {
+            let path = entry.path.as_str();
+            if dir.is_empty() {
+                !path.contains('/')
+            } else {
+                path.strip_prefix(dir)
+                    .is_some_and(|rest| rest.starts_with('/') && !rest[1..].contains('/'))
+            }
+        })
+        .collect()
+}
+
+/// 画出文件表；返回被双击的条目路径。
 pub fn show_file_table(
     ui: &mut egui::Ui,
-    entries: &[Entry],
+    entries: &[&Entry],
     selected: &mut Option<String>,
 ) -> Option<String> {
-    let activated: Option<String> = None;
+    let mut activated = None;
 
     TableBuilder::new(ui)
         .striped(true)
@@ -61,7 +77,7 @@ pub fn show_file_table(
         })
         .body(|body| {
             body.rows(22.0, entries.len(), |mut row| {
-                let entry = &entries[row.index()];
+                let entry = entries[row.index()];
                 let is_selected = selected.as_deref() == Some(entry.path.as_str());
 
                 row.col(|ui| {
@@ -70,8 +86,12 @@ pub fn show_file_table(
                     } else {
                         entry.path.as_str().to_owned()
                     };
-                    if ui.selectable_label(is_selected, label).clicked() {
+                    let response = ui.selectable_label(is_selected, label);
+                    if response.clicked() {
                         *selected = Some(entry.path.as_str().to_owned());
+                    }
+                    if response.double_clicked() {
+                        activated = Some(entry.path.as_str().to_owned());
                     }
                 });
                 row.col(|ui| {
@@ -110,11 +130,47 @@ fn format_timestamp(seconds: i64, kind: zex_core::MtimeKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use zex_core::{ArcPath, MtimeKind};
+
+    fn entry(path: &str, is_dir: bool) -> Entry {
+        Entry {
+            path: ArcPath::parse(path).unwrap(),
+            size: None,
+            compressed: None,
+            mtime: None,
+            mtime_kind: MtimeKind::Unix,
+            is_dir,
+            encrypted: false,
+        }
+    }
 
     #[test]
     fn visible_range_covers_only_viewport_rows() {
         assert_eq!(visible_range(0.0, 22.0, 220.0, 10_000), 0..11);
         assert_eq!(visible_range(220.0, 22.0, 220.0, 10_000), 10..21);
         assert_eq!(visible_range(0.0, 22.0, 220.0, 0), 0..0);
+    }
+
+    #[test]
+    fn lists_only_direct_children_of_the_current_directory() {
+        let entries = vec![
+            entry("docs", true),
+            entry("docs/a.txt", false),
+            entry("docs/nested", true),
+            entry("docs/nested/b.txt", false),
+            entry("readme.txt", false),
+        ];
+
+        let root: Vec<_> = entries_in_dir(&entries, "")
+            .into_iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(root, vec!["docs", "readme.txt"]);
+
+        let docs: Vec<_> = entries_in_dir(&entries, "docs")
+            .into_iter()
+            .map(|entry| entry.path.as_str())
+            .collect();
+        assert_eq!(docs, vec!["docs/a.txt", "docs/nested"]);
     }
 }

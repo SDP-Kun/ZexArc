@@ -385,6 +385,8 @@ impl eframe::App for ZexApp {
             }
         }
 
+        let mut navigate = None;
+
         egui::CentralPanel::default().show(ui, |ui| {
             if matches!(self.view, View::Settings) {
                 match show_settings(ui, self.settings.language, &mut self.settings) {
@@ -401,7 +403,27 @@ impl eframe::App for ZexApp {
                 }
 
                 if let Some(listing) = &self.listing {
-                    let _ = show_file_table(ui, &listing.entries, &mut self.selected);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(if self.current_dir.is_empty() {
+                                "根目录"
+                            } else {
+                                self.current_dir.as_str()
+                            })
+                            .strong(),
+                        );
+                    });
+                    let visible =
+                        crate::ui::file_table::entries_in_dir(&listing.entries, &self.current_dir);
+                    if let Some(path) = show_file_table(ui, &visible, &mut self.selected) {
+                        if listing
+                            .entries
+                            .iter()
+                            .any(|entry| entry.path.as_str() == path && entry.is_dir)
+                        {
+                            navigate = Some(path);
+                        }
+                    }
                 } else {
                     ui.centered_and_justified(|ui| {
                         ui.label("拖入压缩包，或点击「打开」");
@@ -409,6 +431,11 @@ impl eframe::App for ZexApp {
                 }
             }
         });
+
+        if let Some(path) = navigate {
+            self.current_dir = path;
+            self.selected = None;
+        }
 
         let ctx = ui.ctx().clone();
         self.show_overlays(&ctx);
