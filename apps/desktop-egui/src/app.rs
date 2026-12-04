@@ -343,15 +343,15 @@ impl ZexApp {
         };
 
         egui::Panel::bottom("zx-status")
-            .default_size(40.0)
-            .min_size(40.0)
-            .max_size(40.0)
+            .default_size(36.0)
+            .min_size(36.0)
+            .max_size(36.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 egui::Frame::default()
                     .fill(p.panel)
-                    .inner_margin(egui::Margin::symmetric(14, 4)),
+                    .inner_margin(egui::Margin::symmetric(14, 2)),
             )
             .show(ui, |ui| {
                 let rect = ui.max_rect();
