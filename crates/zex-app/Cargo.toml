@@ -1,0 +1,18 @@
+[package]
+name = "zex-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+zex-core.workspace = true
+zex-formats.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+dirs = "6"
+sys-locale = "0.3"
+
+[dev-dependencies]
+zip.workspace = true
+tempfile.workspace = true
