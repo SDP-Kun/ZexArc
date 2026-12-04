@@ -165,6 +165,8 @@ pub fn show_file_table(
 
                 let entry = &entries[index - usize::from(has_parent)];
                 let is_selected = selected.as_deref() == Some(entry.path.as_str());
+                row.set_selected(is_selected);
+                let mut row_clicked = false;
 
                 row.col(|ui| {
                     ui.add_space(2.0);
@@ -187,24 +189,48 @@ pub fn show_file_table(
                     } else {
                         RichText::new(name).size(13.0).color(p.text)
                     };
-                    let response = ui.selectable_label(is_selected, text);
+                    let response = ui.add(egui::Label::new(text).sense(Sense::click()));
                     if response.clicked() {
-                        *selected = Some(entry.path.as_str().to_owned());
+                        row_clicked = true;
                     }
                     if response.double_clicked() {
                         activated = Some(TableActivation::Open(entry.path.as_str().to_owned()));
                     }
                 });
                 row.col(|ui| {
+                    if ui
+                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .clicked()
+                    {
+                        row_clicked = true;
+                    }
                     right_label(ui, &format_bytes(entry.size), p.text2, 12.0);
                 });
                 row.col(|ui| {
+                    if ui
+                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .clicked()
+                    {
+                        row_clicked = true;
+                    }
                     right_label(ui, &format_bytes(entry.compressed), p.text2, 12.0);
                 });
                 row.col(|ui| {
+                    if ui
+                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .clicked()
+                    {
+                        row_clicked = true;
+                    }
                     ratio_cell(ui, entry, p.track, p.accent, p.text2);
                 });
                 row.col(|ui| {
+                    if ui
+                        .interact(ui.max_rect(), ui.id().with("zx-row-click"), Sense::click())
+                        .clicked()
+                    {
+                        row_clicked = true;
+                    }
                     right_label(
                         ui,
                         &entry
@@ -215,6 +241,10 @@ pub fn show_file_table(
                         12.0,
                     );
                 });
+
+                if row_clicked {
+                    *selected = Some(entry.path.as_str().to_owned());
+                }
             });
         });
 
