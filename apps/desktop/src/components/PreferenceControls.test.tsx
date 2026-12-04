@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "../i18n";
 import { ThemeProvider } from "../theme/ThemeProvider";
-import { Toolbar } from "./Toolbar";
+import { PreferenceControls } from "./PreferenceControls";
 
 beforeEach(async () => {
   localStorage.clear();
@@ -15,13 +15,16 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe("Toolbar view switch", () => {
+describe("PreferenceControls view switch", () => {
   it("marks the active view and reports changes", () => {
     const onViewModeChange = vi.fn();
 
     render(
       <ThemeProvider>
-        <Toolbar viewMode="tree" onViewModeChange={onViewModeChange} />
+        <PreferenceControls
+          viewMode="tree"
+          onViewModeChange={onViewModeChange}
+        />
       </ThemeProvider>,
     );
 
@@ -39,13 +42,13 @@ describe("Toolbar view switch", () => {
   });
 });
 
-describe("Toolbar settings", () => {
+describe("PreferenceControls settings", () => {
   it("opens the settings view from the gear button", () => {
     const onOpenSettings = vi.fn();
 
     render(
       <ThemeProvider>
-        <Toolbar onOpenSettings={onOpenSettings} />
+        <PreferenceControls onOpenSettings={onOpenSettings} />
       </ThemeProvider>,
     );
 

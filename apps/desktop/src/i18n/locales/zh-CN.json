@@ -1,4 +1,7 @@
 {
+  "brand": {
+    "name": "方寸"
+  },
   "common": {
     "open": "打开",
     "extract": "解压到…",
@@ -129,7 +132,7 @@
     "restore": "还原",
     "close": "关闭",
     "closeRunningTitle": "正在解压",
-    "closeRunningBody": "关闭 ZexArch 将取消正在进行的解压。",
+    "closeRunningBody": "关闭方寸将取消正在进行的解压。",
     "closeAnyway": "仍然关闭"
   },
   "errors": {

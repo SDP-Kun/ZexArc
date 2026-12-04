@@ -1,11 +1,24 @@
 import { useMemo } from "react";
 
+import type { ViewMode } from "../lib/viewMode";
 import { EncodingSwitcher } from "./EncodingSwitcher";
 import i18n, { useT } from "../i18n";
 import { formatBytes } from "../lib/format";
 import type { Entry } from "../lib/types";
+import { PreferenceControls } from "./PreferenceControls";
 
-export function StatusBar({ entries }: { entries: Entry[] }) {
+export function StatusBar({
+  entries,
+  viewMode,
+  onViewModeChange,
+  onOpenSettings,
+}: {
+  entries: Entry[];
+  /** 当前目录视图模式；偏好控件在状态栏右侧。 */
+  viewMode?: ViewMode;
+  onViewModeChange?: (mode: ViewMode) => void;
+  onOpenSettings?: () => void;
+}) {
   const t = useT();
   const locale = i18n.language || "en";
 
@@ -61,6 +74,11 @@ export function StatusBar({ entries }: { entries: Entry[] }) {
           </>
         )}
       </div>
+      <PreferenceControls
+        viewMode={viewMode}
+        onViewModeChange={onViewModeChange}
+        onOpenSettings={onOpenSettings}
+      />
       <EncodingSwitcher />
     </footer>
   );

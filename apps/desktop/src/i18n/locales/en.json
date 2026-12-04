@@ -1,4 +1,7 @@
 {
+  "brand": {
+    "name": "ZexArch"
+  },
   "common": {
     "open": "Open",
     "extract": "Extract to…",

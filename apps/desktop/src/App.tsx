@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { AppHeader } from "./components/AppHeader";
 import { ArchiveView } from "./components/ArchiveView";
 import { DoubleClickDialog } from "./components/DoubleClickDialog";
 import { EmptyState } from "./components/EmptyState";
@@ -9,8 +10,6 @@ import { PasswordDialog } from "./components/PasswordDialog";
 import { ProgressDialog } from "./components/ProgressDialog";
 import { SettingsView } from "./components/SettingsView";
 import { StatusBar } from "./components/StatusBar";
-import { TitleBar } from "./components/TitleBar";
-import { Toolbar } from "./components/Toolbar";
 import { useT } from "./i18n";
 import {
   firstSupportedArchivePath,
@@ -573,7 +572,7 @@ export default function App() {
 
   return (
     <div className="app-shell zx-app">
-      <TitleBar
+      <AppHeader
         archivePath={archivePath}
         running={
           status === "extracting" ||
@@ -582,20 +581,16 @@ export default function App() {
           executableBusy
         }
         onCancelRunning={cancel}
+        showActions={view !== "settings"}
+        canOpen={!busy}
+        canExtract={hasArchive && entries.length > 0 && !busy}
+        onOpen={() => void handleOpen()}
+        onExtract={() => void handleExtract()}
       />
       {view === "settings" ? (
         <SettingsView onBack={() => setView("archive")} />
       ) : (
         <>
-          <Toolbar
-            canOpen={!busy}
-            canExtract={hasArchive && entries.length > 0 && !busy}
-            viewMode={viewMode}
-            onOpen={() => void handleOpen()}
-            onExtract={() => void handleExtract()}
-            onViewModeChange={setViewMode}
-            onOpenSettings={() => setView("settings")}
-          />
           <main className="zx-main">
             {hasArchive ? (
               <ArchiveView
@@ -614,7 +609,12 @@ export default function App() {
               />
             )}
           </main>
-          <StatusBar entries={entries} />
+          <StatusBar
+            entries={entries}
+            viewMode={viewMode}
+            onViewModeChange={setViewMode}
+            onOpenSettings={() => setView("settings")}
+          />
         </>
       )}
       <ProgressDialog />

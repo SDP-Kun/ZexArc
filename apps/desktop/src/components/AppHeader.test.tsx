@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "../i18n";
-import { TitleBar } from "./TitleBar";
+import { AppHeader } from "./AppHeader";
 
 const windowMock = vi.hoisted(() => ({
   minimize: vi.fn(),
@@ -34,40 +34,84 @@ afterEach(() => {
   cleanup();
 });
 
-describe("TitleBar title", () => {
-  it("shows the product name before an archive is open", () => {
-    render(<TitleBar archivePath={null} />);
+describe("AppHeader brand", () => {
+  it("shows ZexArch in English", () => {
+    render(<AppHeader archivePath={null} />);
 
     expect(screen.getByText("ZexArch")).toBeInTheDocument();
   });
 
-  it("shows the archive file name and the full path as tooltip", () => {
-    const { rerender } = render(<TitleBar archivePath={null} />);
+  it("shows 方寸 in Chinese", async () => {
+    await i18n.changeLanguage("zh-CN");
 
-    rerender(<TitleBar archivePath={"C:\\archives\\sample.zip"} />);
+    render(<AppHeader archivePath={null} />);
 
-    expect(screen.getByText("sample.zip — ZexArch")).toBeInTheDocument();
-    expect(screen.getByText("sample.zip — ZexArch")).toHaveAttribute(
-      "title",
-      "C:\\archives\\sample.zip",
-    );
+    expect(screen.getByText("方寸")).toBeInTheDocument();
+    expect(screen.queryByText("ZexArch")).toBeNull();
+  });
+});
+
+describe("AppHeader title", () => {
+  it("shows no title before an archive is open", () => {
+    const { container } = render(<AppHeader archivePath={null} />);
+
+    expect(container.querySelector(".zx-appheader__title")).toBeNull();
+  });
+
+  it("shows only the archive file name and the full path as tooltip", () => {
+    const { rerender } = render(<AppHeader archivePath={null} />);
+
+    rerender(<AppHeader archivePath={"C:\\archives\\sample.zip"} />);
+
+    const title = screen.getByText("sample.zip");
+    expect(title).toHaveAttribute("title", "C:\\archives\\sample.zip");
+    expect(screen.queryByText("sample.zip — ZexArch")).toBeNull();
   });
 
   it("updates when another archive is opened", () => {
     const { rerender } = render(
-      <TitleBar archivePath={"C:\\archives\\sample.zip"} />,
+      <AppHeader archivePath={"C:\\archives\\sample.zip"} />,
     );
 
-    rerender(<TitleBar archivePath={"C:\\archives\\other.tar"} />);
+    rerender(<AppHeader archivePath={"C:\\archives\\other.tar"} />);
 
-    expect(screen.getByText("other.tar — ZexArch")).toBeInTheDocument();
-    expect(screen.queryByText("sample.zip — ZexArch")).toBeNull();
+    expect(screen.getByText("other.tar")).toBeInTheDocument();
+    expect(screen.queryByText("sample.zip")).toBeNull();
   });
 });
 
-describe("TitleBar window controls", () => {
+describe("AppHeader actions", () => {
+  it("reports open and extract clicks", () => {
+    const onOpen = vi.fn();
+    const onExtract = vi.fn();
+
+    render(
+      <AppHeader
+        archivePath={null}
+        canExtract
+        onOpen={onOpen}
+        onExtract={onExtract}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Open" }));
+    fireEvent.click(screen.getByRole("button", { name: "Extract to…" }));
+
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onExtract).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the actions on the settings page", () => {
+    render(<AppHeader archivePath={null} showActions={false} />);
+
+    expect(screen.queryByRole("button", { name: "Open" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Extract to…" })).toBeNull();
+  });
+});
+
+describe("AppHeader window controls", () => {
   it("calls the matching window API for each button", () => {
-    render(<TitleBar archivePath={null} />);
+    render(<AppHeader archivePath={null} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Minimize" }));
     expect(windowMock.minimize).toHaveBeenCalledTimes(1);
@@ -81,7 +125,7 @@ describe("TitleBar window controls", () => {
 
   it("shows Restore and hides resize handles when maximized", async () => {
     windowMock.isMaximized.mockResolvedValue(true);
-    const { container } = render(<TitleBar archivePath={null} />);
+    const { container } = render(<AppHeader archivePath={null} />);
 
     expect(
       await screen.findByRole("button", { name: "Restore" }),
@@ -93,20 +137,20 @@ describe("TitleBar window controls", () => {
     });
   });
 
-  it("marks the whole title bar, including the brand, as a native drag region", () => {
-    const { container } = render(<TitleBar archivePath={null} />);
-    const titlebar = container.querySelector(".zx-titlebar");
-    const brand = container.querySelector(".zx-titlebar__brand");
+  it("marks the whole header, including the brand, as a native drag region", () => {
+    const { container } = render(<AppHeader archivePath={null} />);
+    const header = container.querySelector(".zx-appheader");
+    const brand = container.querySelector(".zx-brand");
 
-    expect(titlebar).toHaveAttribute("data-tauri-drag-region", "deep");
-    expect(titlebar).toContainElement(brand as HTMLElement);
-    expect(
-      container.querySelector(".zx-titlebar__drag"),
-    ).not.toHaveAttribute("data-tauri-drag-region");
+    expect(header).toHaveAttribute("data-tauri-drag-region", "deep");
+    expect(header).toContainElement(brand as HTMLElement);
+    expect(container.querySelector(".zx-appheader__drag")).not.toHaveAttribute(
+      "data-tauri-drag-region",
+    );
   });
 
   it("starts a resize drag from each of the eight handles", () => {
-    const { container } = render(<TitleBar archivePath={null} />);
+    const { container } = render(<AppHeader archivePath={null} />);
     const handles = container.querySelectorAll("[data-resize-direction]");
 
     expect(handles).toHaveLength(8);
@@ -119,11 +163,11 @@ describe("TitleBar window controls", () => {
   });
 });
 
-describe("TitleBar close confirmation", () => {
+describe("AppHeader close confirmation", () => {
   it("asks before closing while a task is running", async () => {
     const onCancelRunning = vi.fn().mockResolvedValue(undefined);
     render(
-      <TitleBar
+      <AppHeader
         archivePath={null}
         running
         onCancelRunning={onCancelRunning}
@@ -142,7 +186,9 @@ describe("TitleBar close confirmation", () => {
   });
 
   it("intercepts an operating-system close request while running", async () => {
-    render(<TitleBar archivePath={null} running onCancelRunning={() => undefined} />);
+    render(
+      <AppHeader archivePath={null} running onCancelRunning={() => undefined} />,
+    );
 
     await vi.waitFor(() =>
       expect(windowMock.onCloseRequested).toHaveBeenCalled(),
@@ -162,7 +208,7 @@ describe("TitleBar close confirmation", () => {
   it("cancels the running task and closes after confirmation", async () => {
     const onCancelRunning = vi.fn().mockResolvedValue(undefined);
     render(
-      <TitleBar
+      <AppHeader
         archivePath={null}
         running
         onCancelRunning={onCancelRunning}

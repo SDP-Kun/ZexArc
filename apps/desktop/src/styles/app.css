@@ -17,58 +17,53 @@
   background: var(--zx-panel);
 }
 
-/* ---------- 自绘标题栏 ---------- */
+/* ---------- 合并标题栏 + 工具栏 ---------- */
 
-.zx-titlebar {
+.zx-appheader {
   position: relative;
   z-index: 20;
   display: flex;
   flex: none;
   align-items: center;
-  height: var(--zx-titlebar-h);
+  gap: 10px;
+  height: 52px;
   /* 顶部 8px 留给缩放手柄，按钮与拖拽区从手柄下方开始。 */
   padding-top: var(--zx-resize-grip);
+  padding-left: 14px;
   border-bottom: 1px solid var(--zx-border);
   background: var(--zx-panel);
   user-select: none;
 }
 
-.zx-titlebar--maximized {
+.zx-appheader--maximized {
   padding-top: 0;
 }
 
-.zx-titlebar__brand {
+.zx-appheader__actions {
   display: flex;
   flex: none;
   align-items: center;
   gap: 8px;
+}
+
+.zx-appheader__title {
+  flex: 0 1 auto;
   min-width: 0;
-  padding: 0 10px 0 12px;
-}
-
-.zx-titlebar__icon {
-  flex: none;
-  width: 16px;
-  height: 16px;
-}
-
-.zx-titlebar__title {
-  max-width: 46vw;
+  max-width: 40vw;
   overflow: hidden;
+  color: var(--zx-text-2);
   font-size: 12.5px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.zx-titlebar__drag {
+.zx-appheader__drag {
   flex: 1;
   align-self: stretch;
   min-width: 24px;
 }
 
-.zx-titlebar__controls {
+.zx-appheader__controls {
   display: flex;
   flex: none;
   align-self: stretch;
@@ -76,11 +71,11 @@
   padding-right: var(--zx-resize-grip);
 }
 
-.zx-titlebar--maximized .zx-titlebar__controls {
+.zx-appheader--maximized .zx-appheader__controls {
   padding-right: 0;
 }
 
-.zx-titlebar__btn {
+.zx-appheader__btn {
   display: grid;
   place-items: center;
   width: var(--zx-titlebar-btn-w);
@@ -92,17 +87,17 @@
   cursor: pointer;
 }
 
-.zx-titlebar__btn:hover {
+.zx-appheader__btn:hover {
   background: var(--zx-hover);
   color: var(--zx-text);
 }
 
-.zx-titlebar__btn:focus-visible {
+.zx-appheader__btn:focus-visible {
   outline: 2px solid var(--zx-accent);
   outline-offset: -2px;
 }
 
-.zx-titlebar__btn--close:hover {
+.zx-appheader__btn--close:hover {
   background: var(--zx-danger);
   color: var(--zx-accent-contrast);
 }
@@ -184,22 +179,11 @@
   cursor: nwse-resize;
 }
 
-/* ---------- 工具栏 ---------- */
-
-.zx-toolbar {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 10px;
-  height: 52px;
-  padding: 0 14px;
-  border-bottom: 1px solid var(--zx-border);
-  background: var(--zx-panel);
-  user-select: none;
-}
+/* ---------- 品牌与动作按钮 ---------- */
 
 .zx-brand {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 9px;
   padding-right: 8px;
@@ -220,17 +204,6 @@
   font-size: 14px;
   font-weight: 600;
   letter-spacing: 0.01em;
-}
-
-.zx-toolbar__actions,
-.zx-toolbar__controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.zx-toolbar__spacer {
-  flex: 1;
 }
 
 .zx-button {
@@ -1286,6 +1259,39 @@
   min-width: 0;
 }
 
+.zx-statusbar__controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+/* 偏好控件在状态栏里使用小一档的尺寸，与编码切换的 20px 高度对齐。 */
+.zx-statusbar .zx-segment {
+  height: 22px;
+  padding: 1px;
+  border-radius: 5px;
+}
+
+.zx-statusbar .zx-segment__btn {
+  min-width: 22px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 4px;
+}
+
+.zx-statusbar .zx-segment--text .zx-segment__btn {
+  padding: 0 6px;
+  font-size: 11px;
+}
+
+.zx-statusbar .zx-icon-button {
+  width: 22px;
+  height: 22px;
+  border-color: transparent;
+  border-radius: 5px;
+}
+
 .zx-statusbar__encoding {
   display: flex;
   flex: none;
@@ -1336,13 +1342,16 @@
     display: none;
   }
 
-  .zx-toolbar {
+  .zx-appheader {
     gap: 6px;
-    padding: 0 10px;
+    padding-left: 10px;
   }
 
-  .zx-toolbar__actions,
-  .zx-toolbar__controls {
+  .zx-appheader__actions {
     gap: 6px;
+  }
+
+  .zx-statusbar__controls {
+    gap: 4px;
   }
 }
