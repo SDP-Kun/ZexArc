@@ -26,17 +26,32 @@ const EVENT_PROGRESS: &str = "extract://progress";
 /// 常规进度事件的最小发送间隔；开始与结束事件不受节流限制。
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(33);
 
+/// 打开请求事件名，与前端 `OPEN_REQUEST_EVENT` 一致。
+///
+/// 只用于第二次启动：首个实例的命令行参数由前端启动时用
+/// [`take_startup_path`] 主动取走，同一条路径不会既走事件又走启动取用。
+pub const EVENT_OPEN_REQUEST: &str = "zex://open-request";
+
 /// 应用全局状态。
 #[derive(Default)]
 pub struct AppState {
     /// 正在运行的解压任务的（任务 id, 取消令牌）；空闲时为 `None`。
     pub cancel: Mutex<Option<(u64, CancelToken)>>,
+    /// 首个实例从命令行收到的待打开归档；前端取走一次后清空。
+    pub pending_open: Mutex<Option<String>>,
 }
 
 impl AppState {
     /// 取出取消令牌槽；锁中毒时复用内部值，保证取消始终可用。
     fn cancel_slot(&self) -> MutexGuard<'_, Option<(u64, CancelToken)>> {
         self.cancel
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// 取出待打开路径槽；锁中毒时复用内部值，保证路径不丢。
+    fn pending_open_slot(&self) -> MutexGuard<'_, Option<String>> {
+        self.pending_open
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -213,6 +228,34 @@ pub async fn extract_archive(
 pub fn cancel_extract(state: tauri::State<'_, AppState>, task_id: u64) -> Result<(), String> {
     cancel_task(&mut state.cancel_slot(), task_id);
     Ok(())
+}
+
+/// 只把路径记进槽里，不通知前端。
+///
+/// 首个实例在 `setup` 里用它：此时前端还没订阅事件，发了也会丢；前端启动后
+/// 用 [`take_startup_path`] 主动取走。
+pub fn remember_startup_path(app: &AppHandle, path: String) {
+    let state = app.state::<AppState>();
+    *state.pending_open_slot() = Some(path);
+}
+
+/// 记录并通知前端；用于第二个实例转发过来的路径。
+///
+/// 回调在 Tauri 的运行时上下文里执行，前端此时已经订阅过事件。事件发送失败
+/// 不影响正确性：路径仍留在槽里，下次 [`take_startup_path`] 还能取到。
+pub fn set_pending_open(app: &AppHandle, path: String) {
+    remember_startup_path(app, path.clone());
+    if let Err(error) = app.emit(EVENT_OPEN_REQUEST, path) {
+        eprintln!("zex-arch: failed to emit open request: {error}");
+    }
+}
+
+/// 取走首个实例的启动路径；没有待打开归档时返回 `None`。
+///
+/// 取走即清空：同一路径不会在刷新或重新挂载界面后被执行第二次。
+#[tauri::command]
+pub fn take_startup_path(state: tauri::State<'_, AppState>) -> Option<String> {
+    state.pending_open_slot().take()
 }
 
 /// 仅当槽中的任务 id 匹配时取出令牌并取消。

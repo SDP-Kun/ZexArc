@@ -11,6 +11,12 @@ export const EXTRACT_PROGRESS_EVENT = "extract://progress";
 export const DRAG_DROP_EVENT = "tauri://drag-drop";
 
 /**
+ * 第二个实例转发过来的待打开归档，与 Rust 侧 `commands::EVENT_OPEN_REQUEST`
+ * 保持一致。首个实例的命令行参数不走事件，由 {@link takeStartupPath} 取走。
+ */
+export const OPEN_REQUEST_EVENT = "zex://open-request";
+
+/**
  * 可直接打开的归档扩展名（含前导点）。
  *
  * 同时用于拖放检查与文件选择器过滤器；匹配按完整文件名后缀进行，
@@ -312,6 +318,32 @@ export function onDragDrop(
   handler: (event: DragDropEvent) => void,
 ): Promise<UnlistenFn> {
   return listen<DragDropEvent>(DRAG_DROP_EVENT, (event) => {
+    handler(event.payload);
+  });
+}
+
+/**
+ * 取走首个实例从命令行收到的归档路径；没有待打开归档时返回 null。
+ *
+ * 后端取走即清空：同一路径不会在界面重新挂载后被执行第二次。
+ */
+export async function takeStartupPath(): Promise<string | null> {
+  try {
+    return await invoke<string | null>("take_startup_path");
+  } catch (error) {
+    throw toArchiveError(error);
+  }
+}
+
+/**
+ * 订阅第二个实例转发过来的归档路径；返回取消订阅函数。
+ *
+ * 事件只带路径，动作由 {@link resolveDoubleClick} 按当前设置决定。
+ */
+export function onOpenRequest(
+  handler: (path: string) => void,
+): Promise<UnlistenFn> {
+  return listen<string>(OPEN_REQUEST_EVENT, (event) => {
     handler(event.payload);
   });
 }

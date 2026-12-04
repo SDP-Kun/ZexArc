@@ -21,6 +21,7 @@ export const NAMESPACES = [
   "titlebar",
   "errors",
   "encoding",
+  "doubleClickAsk",
 ] as const;
 
 const FALLBACK_LANGUAGE: SupportedLanguage = "en";

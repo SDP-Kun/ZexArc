@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ArchiveView } from "./components/ArchiveView";
+import { DoubleClickDialog } from "./components/DoubleClickDialog";
 import { EmptyState } from "./components/EmptyState";
 import { ErrorToast } from "./components/ErrorToast";
 import { OpenExecutableDialog } from "./components/OpenExecutableDialog";
@@ -14,19 +15,29 @@ import { useT } from "./i18n";
 import {
   firstSupportedArchivePath,
   onDragDrop,
+  onOpenRequest,
   openEntry,
   openEntryIn,
   openPath,
   pickArchive,
   pickDirectory,
+  takeStartupPath,
   toArchiveErrorDto,
 } from "./lib/commands";
+import {
+  confirmAsk,
+  runDoubleClick,
+  type AskRequest,
+  type DoubleClickDeps,
+} from "./lib/doubleClickRunner";
 import { passwordRetryKind, type PasswordRetryKind } from "./lib/errors";
-import { encodingSlug } from "./lib/encoding";
+import { encodingSlug, type EncodingSetting } from "./lib/encoding";
 import { isExecutableEntryPath } from "./lib/openEntry";
+import type { ConflictSetting } from "./lib/settings";
 import { extractionSelection } from "./lib/tree";
 import type { ArchiveErrorDto, Entry } from "./lib/types";
 import { useArchiveStore } from "./store/useArchiveStore";
+import { useSettingsStore } from "./store/useSettingsStore";
 import "./styles/app.css";
 
 /** 取归档文件名，作为树根与面包屑的第一段。 */
@@ -139,6 +150,18 @@ export default function App() {
   const openingEntryRef = useRef(false);
   /** 当前整页视图；设置页替换工具栏与文件区。 */
   const [view, setView] = useState<"archive" | "settings">("archive");
+  /** 「先询问」动作待确认的解压请求；`null` 表示没有待确认的解压。 */
+  const [askRequest, setAskRequest] = useState<AskRequest | null>(null);
+  /** 同步守卫：双击执行中不接受第二个请求。 */
+  const doubleClickRef = useRef(false);
+  /**
+   * 首个实例的启动路径请求；同一组件生命周期内只发一次。
+   *
+   * `takeStartupPath` 是取走即清空，而 StrictMode 会把 effect 卸载再挂载
+   * 一遍：若两轮各发一次，第一轮取到的路径会随 cleanup 丢弃，第二轮只能
+   * 拿到 null。把 promise 留在 ref 里，两轮共享同一结果。
+   */
+  const startupPathRef = useRef<Promise<string | null> | null>(null);
 
   const hasArchive =
     status === "ready" || status === "extracting" || status === "cancelling";
@@ -153,6 +176,8 @@ export default function App() {
     setPendingExecutable(null);
     setOpenError(null);
     setEntryPasswordPrompt(null);
+    // 询问框绑定的目标与归档名来自旧归档，换包后继续挂着会误导用户。
+    setAskRequest(null);
   }, [archivePath]);
 
   // 拖入窗口的 .zip / .tar 直接打开；其他文件忽略。
@@ -225,6 +250,105 @@ export default function App() {
     } catch (dialogError) {
       console.error("zex-arch: destination dialog failed", dialogError);
     }
+  };
+
+  /**
+   * 按当前设置执行一次双击动作。
+   *
+   * 设置用 `getState()` 现取，订阅不必因为改设置而重建；同步守卫挡住
+   * 状态更新前的重复事件。
+   */
+  const handleDoubleClickPath = useCallback(
+    (path: string) => {
+      if (doubleClickRef.current) {
+        return;
+      }
+      doubleClickRef.current = true;
+      const deps: DoubleClickDeps = {
+        openArchive,
+        extractTo,
+        status: () => useArchiveStore.getState().status,
+        onAsk: (request) => setAskRequest(request),
+      };
+      void runDoubleClick(deps, useSettingsStore.getState().doubleClick, path)
+        .catch((actionError: unknown) => {
+          console.error("zex-arch: double-click action failed", actionError);
+        })
+        .finally(() => {
+          doubleClickRef.current = false;
+        });
+    },
+    [openArchive, extractTo],
+  );
+
+  // 首个实例的启动归档与第二实例转发的归档都走同一个处理器。
+  useEffect(() => {
+    let disposed = false;
+    let stopRequest: (() => void) | undefined;
+
+    // 取用 promise 只发一次：StrictMode 的第二轮 effect 复用它，不会因为
+    // 第一轮被 cleanup 丢掉结果而拿到空的槽。
+    if (startupPathRef.current === null) {
+      startupPathRef.current = takeStartupPath();
+    }
+
+    void startupPathRef.current
+      .then((path) => {
+        if (!disposed && path !== null) {
+          handleDoubleClickPath(path);
+        }
+      })
+      .catch((startupError: unknown) => {
+        console.error("zex-arch: startup path failed", startupError);
+      });
+
+    void onOpenRequest((path) => {
+      if (!disposed) {
+        handleDoubleClickPath(path);
+      }
+    })
+      .then((stop) => {
+        if (disposed) {
+          stop();
+        } else {
+          stopRequest = stop;
+        }
+      })
+      .catch((listenerError: unknown) => {
+        console.error("zex-arch: open-request listener failed", listenerError);
+      });
+
+    return () => {
+      disposed = true;
+      stopRequest?.();
+    };
+  }, [handleDoubleClickPath]);
+
+  /** 询问框确认：关掉询问框，用选定参数解压；进度由 `ProgressDialog` 接管。 */
+  const confirmDoubleClickAsk = (
+    conflict: ConflictSetting,
+    encoding: EncodingSetting,
+    openFolderAfter: boolean,
+  ) => {
+    if (askRequest === null) {
+      return;
+    }
+    const request = askRequest;
+    setAskRequest(null);
+    void confirmAsk(
+      {
+        openArchive,
+        extractTo,
+        status: () => useArchiveStore.getState().status,
+        onAsk: () => undefined,
+      },
+      request,
+      conflict,
+      encoding,
+      openFolderAfter,
+    ).catch((actionError: unknown) => {
+      console.error("zex-arch: double-click extraction failed", actionError);
+    });
   };
 
   /** 解压到缓存临时目录并用系统默认程序打开；密码类失败转入密码提示。 */
@@ -530,6 +654,13 @@ export default function App() {
             void entryPasswordPrompt.retry(password);
           }}
           onCancel={() => setEntryPasswordPrompt(null)}
+        />
+      )}
+      {askRequest !== null && (
+        <DoubleClickDialog
+          request={askRequest}
+          onConfirm={confirmDoubleClickAsk}
+          onCancel={() => setAskRequest(null)}
         />
       )}
       {openError !== null && (

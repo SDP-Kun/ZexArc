@@ -2,19 +2,26 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { afterEach, expect, it, vi } from "vitest";
 
 import {
+  OPEN_REQUEST_EVENT,
   SUPPORTED_ARCHIVE_EXTENSIONS,
   extractArchive,
   firstSupportedArchivePath,
   isSupportedArchivePath,
   listEntries,
+  onOpenRequest,
   openEntry,
   pickArchive,
+  takeStartupPath,
   toArchiveErrorDto,
 } from "./commands";
 
-const { invokeMock } = vi.hoisted(() => ({ invokeMock: vi.fn() }));
+const { invokeMock, listenMock } = vi.hoisted(() => ({
+  invokeMock: vi.fn(),
+  listenMock: vi.fn(),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: listenMock }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
 
 afterEach(() => {
@@ -219,4 +226,34 @@ it("does not send an encoding key to open_entry when the override is auto", asyn
     allowExecute: false,
   });
   expect(invokeMock.mock.calls[0]?.[1]).not.toHaveProperty("encoding");
+});
+
+it("takes the startup path from the backend", async () => {
+  invokeMock.mockResolvedValueOnce("C:\\a\\startup.zip");
+
+  await expect(takeStartupPath()).resolves.toBe("C:\\a\\startup.zip");
+  expect(invokeMock).toHaveBeenCalledWith("take_startup_path");
+});
+
+it("reads an absent startup path as null", async () => {
+  invokeMock.mockResolvedValueOnce(null);
+
+  await expect(takeStartupPath()).resolves.toBeNull();
+});
+
+it("subscribes to open requests on the documented event", async () => {
+  const unlisten = vi.fn();
+  listenMock.mockResolvedValueOnce(unlisten);
+  const handler = vi.fn();
+
+  const stop = await onOpenRequest(handler);
+
+  expect(OPEN_REQUEST_EVENT).toBe("zex://open-request");
+  expect(listenMock).toHaveBeenCalledWith(OPEN_REQUEST_EVENT, expect.any(Function));
+  const listener = listenMock.mock.calls[0]?.[1] as (event: {
+    payload: string;
+  }) => void;
+  listener({ payload: "C:\\a\\second.zip" });
+  expect(handler).toHaveBeenCalledWith("C:\\a\\second.zip");
+  expect(stop).toBe(unlisten);
 });

@@ -71,6 +71,7 @@ executable; see `apps/desktop/src-tauri/tauri.conf.json`.
 | Crate | Version | License | Attribution / notes |
 | --- | --- | --- | --- |
 | `tauri` | 2.13.0 | Apache-2.0 OR MIT | Tauri contributors |
+| `tauri-plugin-single-instance` | 2.5.5 | Apache-2.0 OR MIT | Tauri contributors; forwards a second launch's archive path to the running instance. |
 | `resvg` | 0.45.1 | Apache-2.0 OR MIT | resvg contributors |
 | `tiny-skia` | 0.11.4 | BSD-3-Clause | tiny-skia contributors |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | image-png contributors |

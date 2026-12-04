@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { createDefaultDoubleClick } from "./doubleClick";
 import {
   SETTINGS_STORAGE_KEY,
   readSettings,
@@ -10,6 +11,9 @@ function storedSettings(): unknown {
   const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
   return raw === null ? null : JSON.parse(raw);
 }
+
+/** 设置里的双击默认值；与 `createDefaultDoubleClick()` 同形。 */
+const DEFAULT_DOUBLE_CLICK = createDefaultDoubleClick();
 
 beforeEach(() => {
   localStorage.clear();
@@ -30,6 +34,7 @@ describe("readSettings", () => {
       conflict: "overwrite",
       openFolderAfterExtract: true,
       defaultEncoding: "auto",
+      doubleClick: DEFAULT_DOUBLE_CLICK,
     });
   });
 
@@ -44,6 +49,16 @@ describe("readSettings", () => {
         conflict: "skip",
         openFolderAfterExtract: false,
         defaultEncoding: "gbk",
+        doubleClick: {
+          defaultAction: "extract_here",
+          params: {
+            destination: "{user_downloads}",
+            conflict: "skip",
+            encoding: "big5",
+            openFolderAfter: false,
+          },
+          overrides: { "7z": { action: "open" } },
+        },
       }),
     );
 
@@ -55,6 +70,16 @@ describe("readSettings", () => {
       conflict: "skip",
       openFolderAfterExtract: false,
       defaultEncoding: "gbk",
+      doubleClick: {
+        defaultAction: "extract_here",
+        params: {
+          destination: "{user_downloads}",
+          conflict: "skip",
+          encoding: "big5",
+          openFolderAfter: false,
+        },
+        overrides: { "7z": { action: "open" } },
+      },
     });
   });
 
@@ -79,6 +104,7 @@ describe("readSettings", () => {
       conflict: "overwrite",
       openFolderAfterExtract: true,
       defaultEncoding: "auto",
+      doubleClick: DEFAULT_DOUBLE_CLICK,
     });
   });
 
@@ -132,6 +158,7 @@ describe("readSettings", () => {
       conflict: "overwrite",
       openFolderAfterExtract: true,
       defaultEncoding: "auto",
+      doubleClick: DEFAULT_DOUBLE_CLICK,
     });
   });
 });
@@ -146,6 +173,7 @@ describe("writeSettings", () => {
       conflict: "skip",
       openFolderAfterExtract: false,
       defaultEncoding: "big5",
+      doubleClick: DEFAULT_DOUBLE_CLICK,
     });
 
     expect(storedSettings()).toEqual({
@@ -156,6 +184,7 @@ describe("writeSettings", () => {
       conflict: "skip",
       openFolderAfterExtract: false,
       defaultEncoding: "big5",
+      doubleClick: DEFAULT_DOUBLE_CLICK,
     });
   });
 
@@ -173,6 +202,7 @@ describe("writeSettings", () => {
         conflict: "overwrite",
         openFolderAfterExtract: true,
         defaultEncoding: "auto",
+        doubleClick: DEFAULT_DOUBLE_CLICK,
       }),
     ).not.toThrow();
   });
@@ -226,9 +256,116 @@ describe("defaultEncoding", () => {
       conflict: "overwrite",
       openFolderAfterExtract: true,
       defaultEncoding: "gbk",
+      doubleClick: DEFAULT_DOUBLE_CLICK,
     });
 
     expect(readSettings().defaultEncoding).toBe("gbk");
     expect(storedSettings()).toMatchObject({ defaultEncoding: "gbk" });
+  });
+});
+
+describe("doubleClick", () => {
+  it("defaults to opening the archive with auto encoding", () => {
+    const { doubleClick } = readSettings();
+
+    expect(doubleClick.defaultAction).toBe("open");
+    expect(doubleClick.params).toEqual({
+      destination: "{archive_dir}",
+      conflict: "overwrite",
+      encoding: "auto",
+      openFolderAfter: true,
+    });
+    expect(doubleClick.overrides).toEqual({});
+  });
+
+  it("reads a missing doubleClick key as the defaults", () => {
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        theme: "dark",
+        language: "en",
+        defaultViewMode: "tree",
+        conflict: "overwrite",
+        openFolderAfterExtract: true,
+        defaultEncoding: "auto",
+      }),
+    );
+
+    expect(readSettings().doubleClick).toEqual(DEFAULT_DOUBLE_CLICK);
+    // 同一份旧文件里的其它字段照常读回，不被新键拖累。
+    expect(readSettings().theme).toBe("dark");
+  });
+
+  it("drops unknown double-click actions and overrides", () => {
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        theme: "system",
+        language: "en",
+        defaultViewMode: "tree",
+        conflict: "overwrite",
+        openFolderAfterExtract: true,
+        defaultEncoding: "auto",
+        doubleClick: {
+          defaultAction: "launch_missiles",
+          params: {
+            destination: 42,
+            conflict: "rename",
+            encoding: "koi8-r",
+            openFolderAfter: "yes",
+          },
+          overrides: {
+            zip: { action: "open" },
+            "7z": { action: "launch_missiles" },
+            rar: "none",
+          },
+        },
+      }),
+    );
+
+    const { doubleClick } = readSettings();
+
+    expect(doubleClick.defaultAction).toBe("open");
+    expect(doubleClick.params).toEqual(DEFAULT_DOUBLE_CLICK.params);
+    expect(doubleClick.overrides).toEqual({ zip: { action: "open" } });
+  });
+
+  it("keeps a blank destination out of the stored settings", () => {
+    localStorage.setItem(
+      SETTINGS_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        theme: "system",
+        language: "en",
+        defaultViewMode: "tree",
+        conflict: "overwrite",
+        openFolderAfterExtract: true,
+        defaultEncoding: "auto",
+        doubleClick: {
+          defaultAction: "extract_here",
+          params: {
+            destination: "   ",
+            conflict: "skip",
+            encoding: "gbk",
+            openFolderAfter: false,
+          },
+          overrides: {},
+        },
+      }),
+    );
+
+    // 模板空白会让目标退化成归档目录；读入时直接落回默认模板，界面不显示空框。
+    expect(readSettings().doubleClick).toEqual({
+      defaultAction: "extract_here",
+      params: {
+        destination: "{archive_dir}",
+        conflict: "skip",
+        encoding: "gbk",
+        openFolderAfter: false,
+      },
+      overrides: {},
+    });
   });
 });

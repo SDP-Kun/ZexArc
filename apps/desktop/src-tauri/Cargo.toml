@@ -15,6 +15,8 @@ serde_json.workspace = true
 zex-core.workspace = true
 zex-formats.workspace = true
 tauri-plugin-dialog = "2"
+# 单实例：第二次双击把归档路径转给已运行的实例。
+tauri-plugin-single-instance = "2.5.5"
 
 [dev-dependencies]
 zip.workspace = true

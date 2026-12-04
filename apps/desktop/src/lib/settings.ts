@@ -1,3 +1,9 @@
+import {
+  createDefaultDoubleClick,
+  type DoubleClickAction,
+  type DoubleClickOverride,
+  type DoubleClickSettings,
+} from "./doubleClick";
 import type { EncodingSetting } from "./encoding";
 import { ENCODING_SETTINGS } from "./encoding";
 import type { ViewMode } from "./viewMode";
@@ -26,6 +32,8 @@ export interface Settings {
   openFolderAfterExtract: boolean;
   /** 新开归档时的文件名编码默认值；`"auto"` 表示自动探测。 */
   defaultEncoding: EncodingSetting;
+  /** 双击压缩包时的动作与参数。 */
+  doubleClick: DoubleClickSettings;
 }
 
 export const SETTINGS_STORAGE_KEY = "zx.settings";
@@ -52,6 +60,72 @@ function isOneOf<T extends string>(
   return typeof value === "string" && (allowed as readonly string[]).includes(value);
 }
 
+/** 双击动作白名单。 */
+const DOUBLE_CLICK_ACTIONS: readonly DoubleClickAction[] = [
+  "open",
+  "extract_here",
+  "extract_to_folder",
+  "ask",
+  "none",
+];
+
+/** 归一化单条扩展名覆盖；非法形状返回 `null`，由调用方丢弃。 */
+function normalizeOverride(value: unknown): DoubleClickOverride | null {
+  if (!isRecord(value) || !isOneOf(value.action, DOUBLE_CLICK_ACTIONS)) {
+    return null;
+  }
+  return { action: value.action };
+}
+
+/**
+ * 归一化双击设置；缺失或整体非法时回退默认值。
+ *
+ * 逐字段校验而不是整块替换：用户改坏了一个扩展名覆盖，不该把其它有效
+ * 设置一起清掉。模板为空白串时落回默认模板——空模板会在解析阶段退化成
+ * 归档目录，读入时直接修好，界面才不会显示一个空输入框。
+ */
+function normalizeDoubleClick(value: unknown): DoubleClickSettings {
+  const defaults = createDefaultDoubleClick();
+  if (!isRecord(value)) {
+    return defaults;
+  }
+
+  const params = isRecord(value.params) ? value.params : {};
+  const overrides: Record<string, DoubleClickOverride> = {};
+  if (isRecord(value.overrides)) {
+    for (const [key, override] of Object.entries(value.overrides)) {
+      const normalized = normalizeOverride(override);
+      if (normalized !== null && key !== "") {
+        overrides[key.toLowerCase()] = normalized;
+      }
+    }
+  }
+
+  return {
+    defaultAction: isOneOf(value.defaultAction, DOUBLE_CLICK_ACTIONS)
+      ? value.defaultAction
+      : defaults.defaultAction,
+    params: {
+      destination:
+        typeof params.destination === "string" &&
+        params.destination.trim() !== ""
+          ? params.destination
+          : defaults.params.destination,
+      conflict: isOneOf(params.conflict, CONFLICTS)
+        ? params.conflict
+        : defaults.params.conflict,
+      encoding: isOneOf(params.encoding, ENCODING_SETTINGS)
+        ? params.encoding
+        : defaults.params.encoding,
+      openFolderAfter:
+        typeof params.openFolderAfter === "boolean"
+          ? params.openFolderAfter
+          : defaults.params.openFolderAfter,
+    },
+    overrides,
+  };
+}
+
 /** 首次启动时按系统语言选择中英文，与旧版行为一致。 */
 function systemLanguage(): LanguageSetting {
   if (typeof navigator === "undefined") {
@@ -70,6 +144,7 @@ export function createDefaultSettings(): Settings {
     conflict: "overwrite",
     openFolderAfterExtract: true,
     defaultEncoding: "auto",
+    doubleClick: createDefaultDoubleClick(),
   };
 }
 
@@ -103,6 +178,7 @@ function normalize(value: unknown): Settings | null {
     defaultEncoding: isOneOf(value.defaultEncoding, ENCODING_SETTINGS)
       ? value.defaultEncoding
       : defaults.defaultEncoding,
+    doubleClick: normalizeDoubleClick(value.doubleClick),
   };
 }
 

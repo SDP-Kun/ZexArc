@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import i18n from "../i18n";
@@ -58,7 +58,12 @@ describe("SettingsView", () => {
   it("persists the conflict policy immediately", () => {
     renderSettings();
 
-    fireEvent.click(screen.getByRole("radio", { name: "Skip" }));
+    // 双击分区也有自己的冲突选择；这里限定在解压分区的那一组，
+    // 避免两个「Skip」单选按钮同时匹配。
+    const group = screen.getByRole("radiogroup", {
+      name: "When files already exist",
+    });
+    fireEvent.click(within(group).getByRole("radio", { name: "Skip" }));
 
     expect(useSettingsStore.getState().conflict).toBe("skip");
     expect(storedSettings().conflict).toBe("skip");
@@ -103,5 +108,76 @@ describe("SettingsView", () => {
     fireEvent.click(toggle);
     expect(useSettingsStore.getState().openFolderAfterExtract).toBe(false);
     expect(storedSettings().openFolderAfterExtract).toBe(false);
+  });
+});
+
+describe("SettingsView double-click section", () => {
+  it("shows the stored default action", () => {
+    useSettingsStore.setState({
+      doubleClick: {
+        ...createDefaultSettings().doubleClick,
+        defaultAction: "extract_here",
+      },
+    });
+
+    renderSettings();
+
+    expect(screen.getByText("Double-click on an archive")).toBeVisible();
+    expect(
+      screen.getByRole("radio", { name: "Extract here" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.getByRole("radio", { name: "Open the archive" }),
+    ).toHaveAttribute("aria-checked", "false");
+  });
+
+  it("persists a new action and destination template", () => {
+    renderSettings();
+
+    fireEvent.click(screen.getByRole("radio", { name: "Extract to a new folder" }));
+    const template = screen.getByLabelText("Destination template");
+    fireEvent.change(template, { target: { value: "{user_downloads}" } });
+
+    const stored = storedSettings().doubleClick as {
+      defaultAction: string;
+      params: { destination: string };
+    };
+    expect(stored.defaultAction).toBe("extract_to_folder");
+    expect(stored.params.destination).toBe("{user_downloads}");
+  });
+
+  it("persists the double-click conflict and encoding", () => {
+    renderSettings();
+
+    const group = screen.getByRole("radiogroup", {
+      name: "When files already exist on double-click",
+    });
+    fireEvent.click(within(group).getByRole("radio", { name: "Skip" }));
+
+    const encodingGroup = screen.getByRole("radiogroup", {
+      name: "Filename encoding on double-click",
+    });
+    fireEvent.click(within(encodingGroup).getByRole("radio", { name: "GBK" }));
+
+    const stored = storedSettings().doubleClick as {
+      params: { conflict: string; encoding: string };
+    };
+    expect(stored.params.conflict).toBe("skip");
+    expect(stored.params.encoding).toBe("gbk");
+  });
+
+  it("toggles open-folder-after-double-click", () => {
+    renderSettings();
+
+    const toggle = screen.getByRole("switch", {
+      name: "Open the destination folder after a double-click extraction",
+    });
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+
+    fireEvent.click(toggle);
+    const stored = storedSettings().doubleClick as {
+      params: { openFolderAfter: boolean };
+    };
+    expect(stored.params.openFolderAfter).toBe(false);
   });
 });

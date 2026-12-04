@@ -699,3 +699,110 @@ describe("filename encoding", () => {
     expect(useArchiveStore.getState().encoding).toBe("utf-8");
   });
 });
+
+describe("extract overrides", () => {
+  it("lets the override pick the conflict policy", async () => {
+    useSettingsStore.getState().setConflict("overwrite");
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output", { conflict: "skip" });
+
+    expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+      path: LISTING.path,
+      request: expect.objectContaining({
+        dest: "D:\\output",
+        conflict: "skip",
+      }),
+    });
+  });
+
+  it("lets the override suppress opening the destination folder", async () => {
+    useSettingsStore.getState().setOpenFolderAfterExtract(true);
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore
+      .getState()
+      .extractTo("D:\\output", { openFolderAfter: false });
+
+    expect(
+      invokeMock.mock.calls.some(([command]) => command === "open_folder"),
+    ).toBe(false);
+  });
+
+  it("carries the overrides into a selected extraction", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        return Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore
+      .getState()
+      .extractSelected(["nested/中文.txt"], "D:\\output", { conflict: "skip" });
+
+    expect(invokeMock).toHaveBeenCalledWith("extract_archive", {
+      path: LISTING.path,
+      request: expect.objectContaining({
+        entries: ["nested/中文.txt"],
+        conflict: "skip",
+      }),
+    });
+  });
+
+  it("replays the overrides when retrying a failed task", async () => {
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    let attempts = 0;
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "list_entries") {
+        return Promise.resolve(LISTING);
+      }
+      if (command === "extract_archive") {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject({ kind: "Io", entry: null })
+          : Promise.resolve({ written: 1, skipped: 0, bytes: 5, renamed: [] });
+      }
+      return Promise.reject(new Error(`unexpected command: ${command}`));
+    });
+
+    await useArchiveStore.getState().openArchive(LISTING.path);
+    await useArchiveStore.getState().extractTo("D:\\output", { conflict: "skip" });
+    expect(useArchiveStore.getState().task?.status).toBe("error");
+
+    await useArchiveStore.getState().retryTask();
+
+    const retried = invokeMock.mock.calls.filter(
+      ([command]) => command === "extract_archive",
+    );
+    expect(retried).toHaveLength(2);
+    expect(retried[1]?.[1]).toMatchObject({
+      request: expect.objectContaining({ conflict: "skip" }),
+    });
+    consoleError.mockRestore();
+  });
+});

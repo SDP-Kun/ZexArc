@@ -1,6 +1,7 @@
 import packageJson from "../../package.json";
 import { useT } from "../i18n";
 import { openUrl } from "../lib/commands";
+import type { DoubleClickAction } from "../lib/doubleClick";
 import { ENCODING_OPTIONS, type EncodingSetting } from "../lib/encoding";
 import type { ConflictSetting, LanguageSetting, ThemeSetting } from "../lib/settings";
 import type { ViewMode } from "../lib/viewMode";
@@ -100,6 +101,16 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
       value: option.value,
       label: t(option.labelKey),
     }));
+  const doubleClickOptions: readonly Choice<DoubleClickAction>[] = [
+    { value: "open", label: t("settings.doubleClickOpen") },
+    { value: "extract_here", label: t("settings.doubleClickExtractHere") },
+    {
+      value: "extract_to_folder",
+      label: t("settings.doubleClickExtractToFolder"),
+    },
+    { value: "ask", label: t("settings.doubleClickAsk") },
+    { value: "none", label: t("settings.doubleClickNone") },
+  ];
 
   return (
     <section className="zx-settings" aria-labelledby="zx-settings-title">
@@ -176,6 +187,75 @@ export function SettingsView({ onBack }: { onBack: () => void }) {
                 settings.setOpenFolderAfterExtract(
                   !settings.openFolderAfterExtract,
                 )
+              }
+            >
+              <span className="zx-switch__thumb" />
+            </button>
+          </div>
+        </section>
+
+        <section className="zx-settings__section">
+          <h2 className="zx-settings__section-title">{t("settings.doubleClick")}</h2>
+          <p className="zx-settings__hint">{t("settings.doubleClickHint")}</p>
+          <ChoiceGroup
+            legend={t("settings.doubleClickAction")}
+            value={settings.doubleClick.defaultAction}
+            options={doubleClickOptions}
+            onChange={settings.setDoubleClickAction}
+          />
+          <div className="zx-settings__choice">
+            <label
+              className="zx-settings__legend"
+              htmlFor="zx-settings-double-click-destination"
+            >
+              {t("settings.doubleClickDestination")}
+            </label>
+            <input
+              id="zx-settings-double-click-destination"
+              className="zx-settings__input"
+              type="text"
+              spellCheck={false}
+              value={settings.doubleClick.params.destination}
+              onChange={(event) =>
+                settings.setDoubleClickParams({
+                  destination: event.target.value,
+                })
+              }
+            />
+            <span className="zx-settings__hint">
+              {t("settings.doubleClickDestinationHint")}
+            </span>
+          </div>
+          <ChoiceGroup
+            legend={t("settings.doubleClickConflict")}
+            value={settings.doubleClick.params.conflict}
+            options={conflictOptions}
+            onChange={(conflict) => settings.setDoubleClickParams({ conflict })}
+          />
+          <ChoiceGroup
+            legend={t("settings.doubleClickEncoding")}
+            value={settings.doubleClick.params.encoding}
+            options={encodingOptions}
+            onChange={(encoding) =>
+              settings.setDoubleClickParams({ encoding })
+            }
+          />
+          <div className="zx-settings__row">
+            <div className="zx-settings__row-text">
+              <span className="zx-settings__label">
+                {t("settings.doubleClickOpenFolder")}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="zx-switch"
+              role="switch"
+              aria-checked={settings.doubleClick.params.openFolderAfter}
+              aria-label={t("settings.doubleClickOpenFolder")}
+              onClick={() =>
+                settings.setDoubleClickParams({
+                  openFolderAfter: !settings.doubleClick.params.openFolderAfter,
+                })
               }
             >
               <span className="zx-switch__thumb" />

@@ -58,6 +58,19 @@
     "openFolderAfterExtractHint": "对下一次解压生效。",
     "defaultEncoding": "默认文件名编码",
     "defaultEncodingHint": "对之后打开的压缩包生效。",
+    "doubleClick": "双击压缩包时",
+    "doubleClickAction": "动作",
+    "doubleClickHint": "在资源管理器里双击打开压缩包时执行什么。",
+    "doubleClickOpen": "打开列表",
+    "doubleClickExtractHere": "解压到当前文件夹",
+    "doubleClickExtractToFolder": "解压到独立文件夹",
+    "doubleClickAsk": "先询问",
+    "doubleClickNone": "什么都不做",
+    "doubleClickDestination": "目标路径模板",
+    "doubleClickDestinationHint": "可用占位符：{archive_dir} {archive_name} {archive_stem} {user_downloads}",
+    "doubleClickConflict": "双击解压时目标已存在",
+    "doubleClickEncoding": "双击解压时的文件名编码",
+    "doubleClickOpenFolder": "双击解压后打开目标文件夹",
     "version": "版本",
     "license": "开源许可",
     "project": "项目",
@@ -74,6 +87,12 @@
     "shiftJis": "Shift-JIS",
     "cp437": "CP437",
     "hint": "ZIP、TAR、RAR 与 tar.gz 这类 TAR 链会重新解码原始文件名字节，选对编码就能真正修复乱码；7z 与单文件压缩流（单独的 .gz、.bz2、.xz、.zst）只有猜测，名字可能看似正确实则错误，也可能被改坏。无论哪种格式，都请对照列表确认，不对就换一种编码再试。"
+  },
+  "doubleClickAsk": {
+    "title": "解压这个压缩包？",
+    "destination": "目标位置",
+    "openFolder": "解压后打开文件夹",
+    "confirm": "解压"
   },
   "view": {
     "label": "视图",
