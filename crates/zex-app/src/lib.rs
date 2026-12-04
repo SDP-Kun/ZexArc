@@ -7,6 +7,7 @@ pub mod archive;
 pub mod double_click;
 pub mod extract_job;
 pub mod settings;
+pub mod single_instance;
 
 pub use archive::{
     encoding_slug, list_archive, parse_encoding_slug, ArchiveListing,
@@ -23,3 +24,4 @@ pub use settings::{
     DoubleClickOverride, DoubleClickParams, DoubleClickSettings, EncodingSetting,
     LanguageSetting, Settings, ThemeSetting, ViewMode,
 };
+pub use single_instance::{acquire, acquire_on, archive_from_args, forward, forward_to, SingleInstance};

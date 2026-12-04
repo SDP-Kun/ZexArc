@@ -8,6 +8,23 @@ mod theme;
 mod ui;
 
 fn main() -> eframe::Result {
+    let (forward_tx, forward_rx) = std::sync::mpsc::channel();
+    let instance = match zex_app::acquire(move |path| {
+        let _ = forward_tx.send(path);
+    }) {
+        Ok(Some(instance)) => Some(instance),
+        Ok(None) => {
+            if let Some(path) = zex_app::archive_from_args(std::env::args().skip(1)) {
+                let _ = zex_app::forward(&path);
+            }
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("zex-arch: single instance unavailable: {error}");
+            None
+        }
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ZexArch")
@@ -17,9 +34,10 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
 
+    let _instance = instance;
     eframe::run_native(
         "ZexArch",
         options,
-        Box::new(|cc| Ok(Box::new(app::ZexApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(app::ZexApp::new(cc, forward_rx)))),
     )
 }

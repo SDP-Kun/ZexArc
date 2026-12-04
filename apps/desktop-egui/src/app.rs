@@ -1,18 +1,23 @@
 ﻿//! 应用状态与 eframe 入口。
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use zex_app::{
-    is_supported_archive, load_settings, save_settings, settings_path, ArchiveListing,
-    LanguageSetting, Settings, ViewMode,
+    is_supported_archive, load_settings, resolve_double_click, save_settings, settings_path,
+    ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting,
+    Settings, ViewMode,
 };
+use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
 
 use crate::fonts::install_cjk_fonts;
 use crate::jobs::{first_archive_arg, spawn_worker, Command, Event};
 use crate::theme::apply_theme;
-use crate::ui::dialogs::{show_password_prompt, PasswordAction, PasswordPrompt};
+use crate::ui::dialogs::{
+    show_ask_prompt, show_password_prompt, AskAction, AskPrompt, PasswordAction, PasswordPrompt,
+};
 use crate::ui::file_table::show_file_table;
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
 use crate::ui::progress::{show_progress, ExtractUiState, ProgressAction};
@@ -26,6 +31,14 @@ enum View {
     Settings,
 }
 
+/// 「先询问」确认所需的上下文。
+struct AskState {
+    path: PathBuf,
+    dest: PathBuf,
+    conflict: ConflictSetting,
+    encoding: EncodingSetting,
+}
+
 pub struct ZexApp {
     settings: Settings,
     listing: Option<ArchiveListing>,
@@ -36,14 +49,16 @@ pub struct ZexApp {
     selected: Option<String>,
     command_tx: Sender<Command>,
     event_rx: Receiver<Event>,
+    forward_rx: Receiver<String>,
     error: Option<String>,
     extract: ExtractUiState,
     cancel: Option<CancelToken>,
     password: Option<PasswordPrompt>,
+    ask: Option<AskState>,
 }
 
 impl ZexApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, forward_rx: Receiver<String>) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
         let settings = load_settings(&settings_path());
         apply_theme(&cc.egui_ctx, settings.theme);
@@ -66,10 +81,12 @@ impl ZexApp {
             selected: None,
             command_tx,
             event_rx,
+            forward_rx,
             error: None,
             extract: ExtractUiState::default(),
             cancel: None,
             password: None,
+            ask: None,
         }
     }
 
@@ -142,6 +159,64 @@ impl ZexApp {
         });
     }
 
+    /// 按设置执行一次双击动作。
+    fn handle_double_click_path(&mut self, path: String) {
+        let decision =
+            resolve_double_click(&self.settings.double_click, Path::new(&path), None);
+        match decision.action {
+            DoubleClickAction::Open => {
+                let _ = self
+                    .command_tx
+                    .send(Command::OpenPath(PathBuf::from(path)));
+            }
+            DoubleClickAction::ExtractHere | DoubleClickAction::ExtractToFolder => {
+                if let Some(dest) = decision.dest {
+                    self.start_extract(
+                        PathBuf::from(path),
+                        dest,
+                        decision.conflict,
+                        decision.encoding,
+                    );
+                }
+            }
+            DoubleClickAction::Ask => {
+                if let Some(dest) = decision.dest {
+                    self.ask = Some(AskState {
+                        path: PathBuf::from(path),
+                        dest,
+                        conflict: decision.conflict,
+                        encoding: decision.encoding,
+                    });
+                }
+            }
+            DoubleClickAction::None => {}
+        }
+    }
+
+    fn start_extract(
+        &mut self,
+        archive: PathBuf,
+        dest: PathBuf,
+        conflict: ConflictSetting,
+        encoding: EncodingSetting,
+    ) {
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        self.extract = ExtractUiState {
+            running: true,
+            ..ExtractUiState::default()
+        };
+        let request = zex_app::ExtractRequest {
+            archive,
+            dest,
+            conflict: conflict_policy(conflict),
+            entries: None,
+            password: None,
+            encoding: encoding_slug(encoding).map(str::to_owned),
+        };
+        let _ = self.command_tx.send(Command::Extract { request, cancel });
+    }
+
     fn show_overlays(&mut self, ctx: &egui::Context) {
         match show_progress(ctx, &self.extract) {
             ProgressAction::Cancel => {
@@ -174,6 +249,40 @@ impl ZexApp {
                 }
             }
         }
+
+        if let Some(ask) = self.ask.take() {
+            let prompt = AskPrompt {
+                archive: ask.path.display().to_string(),
+                dest: ask.dest.display().to_string(),
+            };
+            match show_ask_prompt(ctx, &prompt) {
+                AskAction::Confirm => {
+                    self.start_extract(ask.path, ask.dest, ask.conflict, ask.encoding);
+                }
+                AskAction::Cancel => {}
+                AskAction::None => {
+                    self.ask = Some(ask);
+                }
+            }
+        }
+    }
+}
+
+fn conflict_policy(conflict: ConflictSetting) -> ConflictPolicy {
+    match conflict {
+        ConflictSetting::Overwrite => ConflictPolicy::Overwrite,
+        ConflictSetting::Skip => ConflictPolicy::Skip,
+    }
+}
+
+fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {
+    match encoding {
+        EncodingSetting::Auto => None,
+        EncodingSetting::Utf8 => Some("utf-8"),
+        EncodingSetting::Gbk => Some("gbk"),
+        EncodingSetting::Big5 => Some("big5"),
+        EncodingSetting::ShiftJis => Some("shift-jis"),
+        EncodingSetting::Cp437 => Some("cp437"),
     }
 }
 
@@ -194,9 +303,12 @@ fn first_level_dirs(listing: &ArchiveListing) -> HashSet<String> {
 impl eframe::App for ZexApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_events();
+        while let Ok(path) = self.forward_rx.try_recv() {
+            self.handle_double_click_path(path);
+        }
 
         // 拖入归档：只取第一个受支持的路径。
-        let dropped: Vec<std::path::PathBuf> = ui.ctx().input(|input| {
+        let dropped: Vec<PathBuf> = ui.ctx().input(|input| {
             input
                 .raw
                 .dropped_files
