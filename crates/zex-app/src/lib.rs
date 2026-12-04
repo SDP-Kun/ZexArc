@@ -9,19 +9,17 @@ pub mod extract_job;
 pub mod settings;
 pub mod single_instance;
 
-pub use archive::{
-    encoding_slug, list_archive, parse_encoding_slug, ArchiveListing,
-};
+pub use archive::{encoding_slug, list_archive, parse_encoding_slug, ArchiveListing};
 pub use double_click::{
     archive_extension_key, expand_destination, is_supported_archive, resolve_double_click,
     DoubleClickDecision, ARCHIVE_EXTENSIONS,
 };
-pub use extract_job::{
-    filter_entries, run_extract, ExtractProgress, ExtractRequest,
-};
+pub use extract_job::{filter_entries, run_extract, ExtractProgress, ExtractRequest};
 pub use settings::{
     load_settings, save_settings, settings_path, ConflictSetting, DoubleClickAction,
-    DoubleClickOverride, DoubleClickParams, DoubleClickSettings, EncodingSetting,
-    LanguageSetting, Settings, ThemeSetting, ViewMode,
+    DoubleClickOverride, DoubleClickParams, DoubleClickSettings, EncodingSetting, LanguageSetting,
+    Settings, ThemeSetting, ViewMode,
 };
-pub use single_instance::{acquire, acquire_on, archive_from_args, forward, forward_to, SingleInstance};
+pub use single_instance::{
+    acquire, acquire_on, archive_from_args, forward, forward_to, SingleInstance,
+};

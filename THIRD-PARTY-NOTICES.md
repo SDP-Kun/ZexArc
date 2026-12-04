@@ -44,9 +44,8 @@ The `unrar-rs` license contains this further condition:
 The `unrar-rs` license also states: "A binary distribution must include this
 file." The exact license text is copied verbatim to
 [`THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`](THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt).
-The NSIS bundle ships that file, this notice, `THIRD-PARTY-LICENSES.txt`,
-`LICENSE-MIT` and `LICENSE-APACHE` in the installation directory next to the
-executable; see `apps/desktop/src-tauri/tauri.conf.json`.
+The portable build ships that file, this notice, `THIRD-PARTY-LICENSES.txt`,
+`LICENSE-MIT` and `LICENSE-APACHE` next to the executable.
 
 ## Archive readers
 
@@ -70,8 +69,6 @@ executable; see `apps/desktop/src-tauri/tauri.conf.json`.
 
 | Crate | Version | License | Attribution / notes |
 | --- | --- | --- | --- |
-| `tauri` | 2.13.0 | Apache-2.0 OR MIT | Tauri contributors |
-| `tauri-plugin-single-instance` | 2.5.5 | Apache-2.0 OR MIT | Tauri contributors; forwards a second launch's archive path to the running instance. |
 | `resvg` | 0.45.1 | Apache-2.0 OR MIT | resvg contributors |
 | `tiny-skia` | 0.11.4 | BSD-3-Clause | tiny-skia contributors |
 | `png` | 0.18.1 | MIT OR Apache-2.0 | image-png contributors |
@@ -91,5 +88,4 @@ repositories.
 | `option-ext` | 0.2.0 | MPL-2.0 |
 | `selectors` | 0.41.0 | MPL-2.0 |
 
-These are pulled in through Tauri's dependency tree (`dom_query`, `dirs`), not
-through the format readers.
+These are pulled in through `resvg` / `dirs`, not through the format readers.

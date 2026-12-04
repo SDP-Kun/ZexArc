@@ -190,8 +190,7 @@ pub fn save_settings(path: &Path, settings: &Settings) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
-    let bytes = serde_json::to_vec_pretty(settings)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::Other, error))?;
+    let bytes = serde_json::to_vec_pretty(settings).map_err(std::io::Error::other)?;
     std::fs::write(&tmp, bytes)?;
     if path.exists() {
         let _ = std::fs::remove_file(path);
@@ -211,13 +210,11 @@ fn normalize(value: &serde_json::Value) -> Option<Settings> {
         schema_version: SETTINGS_SCHEMA_VERSION,
         theme: field(object, "theme").unwrap_or(defaults.theme),
         language: field(object, "language").unwrap_or(defaults.language),
-        default_view_mode: field(object, "defaultViewMode")
-            .unwrap_or(defaults.default_view_mode),
+        default_view_mode: field(object, "defaultViewMode").unwrap_or(defaults.default_view_mode),
         conflict: field(object, "conflict").unwrap_or(defaults.conflict),
         open_folder_after_extract: field(object, "openFolderAfterExtract")
             .unwrap_or(defaults.open_folder_after_extract),
-        default_encoding: field(object, "defaultEncoding")
-            .unwrap_or(defaults.default_encoding),
+        default_encoding: field(object, "defaultEncoding").unwrap_or(defaults.default_encoding),
         double_click: normalize_double_click(object.get("doubleClick"), &defaults.double_click),
     })
 }
@@ -233,7 +230,10 @@ fn normalize_double_click(
 
     let params = object.get("params").and_then(serde_json::Value::as_object);
     let mut overrides = BTreeMap::new();
-    if let Some(raw) = object.get("overrides").and_then(serde_json::Value::as_object) {
+    if let Some(raw) = object
+        .get("overrides")
+        .and_then(serde_json::Value::as_object)
+    {
         for (key, value) in raw {
             if key.is_empty() {
                 continue;
@@ -245,8 +245,7 @@ fn normalize_double_click(
     }
 
     DoubleClickSettings {
-        default_action: field(object, "defaultAction")
-            .unwrap_or(defaults.default_action),
+        default_action: field(object, "defaultAction").unwrap_or(defaults.default_action),
         params: DoubleClickParams {
             destination: params
                 .and_then(|p| field(p, "destination"))
@@ -283,9 +282,14 @@ mod tests {
     fn round_trips_settings_as_camel_case_json() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        let mut settings = Settings::default();
-        settings.language = LanguageSetting::ZhCn;
-        settings.double_click.default_action = DoubleClickAction::ExtractHere;
+        let settings = Settings {
+            language: LanguageSetting::ZhCn,
+            double_click: DoubleClickSettings {
+                default_action: DoubleClickAction::ExtractHere,
+                ..DoubleClickSettings::default()
+            },
+            ..Settings::default()
+        };
 
         save_settings(&path, &settings).unwrap();
 

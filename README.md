@@ -56,29 +56,23 @@ RAR4 与 RAR5 都由 `unrar-rs` 引擎支持。仓库中的端到端夹具由 Wi
 ### 环境要求
 
 - **Rust 1.100.1+**（stable；`unrar-rs 0.16.10` 的最低支持版本）
-- **Node.js 22+**（i18next 27 要求）
-- Windows 10 1809+ / Windows 11，以及 WebView2 Runtime（Windows 11 自带）
-- Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」（Tauri 需要 MSVC 链接器；xz / zstd 等编解码库的 `-sys` 依赖也需要 C 工具链，Linux 上使用发行版的 GCC / Clang）
-- **不需要管理员权限**
+- Windows 10 1809+ / Windows 11
+- Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」（xz / zstd 等编解码库的 `-sys` 依赖需要 C 工具链，Linux 上使用发行版的 GCC / Clang）
+- **不需要管理员权限**，也不需要 Node.js 或 WebView2
 
 ### 开发
 
 ```bash
-cd apps/desktop
-npm ci
-npm run tauri dev
+cargo run -p zex-arch-egui
 ```
 
-### 构建安装包
+### 构建绿色版
 
 ```bash
-cd apps/desktop
-npm run tauri build
+cargo build --release -p zex-arch-egui
 ```
 
-产物位于 `target/release/bundle/nsis/`。NSIS 安装器采用 `currentUser` 模式，安装到用户目录，**全程不需要管理员权限**。
-
-安装目录中与 `ZexArch.exe` 同级会随包放置以下许可文件：
+产物是 `target/release/zex-arch-egui.exe`。发布时把它与以下文件放在同一目录并压缩：
 
 - `THIRD-PARTY-NOTICES.md`
 - `THIRD-PARTY-LICENSES.txt`（由 `Cargo.lock` 中全部 crates 的许可证文本生成）
@@ -86,9 +80,7 @@ npm run tauri build
 - `LICENSE-APACHE`
 - `THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`
 
-这些路径来自 `apps/desktop/src-tauri/tauri.conf.json` 的 `bundle.resources`；Windows 上 Tauri 的资源目录就是可执行文件所在目录。
-
-CI 不构建安装包：`npm run tauri build` 是手动 / 发布步骤。
+绿色版不写注册表，也不注册文件关联。
 
 ## 测试
 
@@ -96,26 +88,20 @@ CI 不构建安装包：`npm run tauri build` 是手动 / 发布步骤。
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-
-cd apps/desktop
-npm run typecheck
-npm test -- --run
-npm run build
 ```
 
 CI 定义在 `.github/workflows/ci.yml`：
 
-- `rust-windows`：安装包资源存在性检查、格式检查、Clippy（警告即错误）、全工作区测试
+- `rust-windows`：格式检查、Clippy（警告即错误）、全工作区测试
 - `msrv`：Windows 上安装 Rust 1.100.1，运行 `cargo +1.100.1 check --workspace`
 - `rust-linux`：`cargo test -p zex-core -p zex-formats`，保证核心库不依赖 Windows
-- `ui`：Node 22，类型检查、Vitest、生产构建
 
 ## 仓库结构
 
 - `crates/zex-core` — 平台无关的核心：领域类型、路径安全、编码探测、解压管线、取消与进度
 - `crates/zex-formats` — 格式适配器（ZIP、TAR、tar.* 压缩链、gz/bz2/xz/zst、7z、只读 RAR）
-- `apps/desktop` — React + TypeScript 前端
-- `apps/desktop/src-tauri` — Tauri 壳，只做命令转发与事件推送
+- `crates/zex-app` — 无 UI 依赖的应用服务层：列表、解压任务、设置、双击决策、单实例
+- `apps/desktop-egui` — egui / eframe 桌面壳
 - `tools/icon-gen` — SVG 到 PNG / ICO 的图标生成器
 - `docs/` — 设计文档与实施计划
 
@@ -128,4 +114,4 @@ CI 定义在 `.github/workflows/ci.yml`：
 
 本项目以 **MIT OR Apache-2.0** 双许可发布，可任选其一。全文见 [LICENSE-MIT](LICENSE-MIT) 与 [LICENSE-APACHE](LICENSE-APACHE)。
 
-第三方依赖的许可与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，安装包随附的完整许可证文本见 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)（由 `Cargo.lock` 生成）。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。
+第三方依赖的许可与归属见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)，绿色版随附的完整许可证文本见 [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)（由 `Cargo.lock` 生成）。其中 `unrar-rs` 的 **Apache-2.0 + UnRAR 限制条款**已在[上文](#为什么-rar-只能读不能写)说明：本项目仅读取 RAR，不实现 RAR 兼容压缩。

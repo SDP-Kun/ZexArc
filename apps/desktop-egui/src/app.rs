@@ -1,4 +1,4 @@
-﻿//! 应用状态与 eframe 入口。
+//! 应用状态与 eframe 入口。
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -6,8 +6,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 use zex_app::{
     is_supported_archive, load_settings, resolve_double_click, save_settings, settings_path,
-    ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting,
-    Settings, ViewMode,
+    ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting, Settings,
+    ViewMode,
 };
 use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
@@ -161,13 +161,10 @@ impl ZexApp {
 
     /// 按设置执行一次双击动作。
     fn handle_double_click_path(&mut self, path: String) {
-        let decision =
-            resolve_double_click(&self.settings.double_click, Path::new(&path), None);
+        let decision = resolve_double_click(&self.settings.double_click, Path::new(&path), None);
         match decision.action {
             DoubleClickAction::Open => {
-                let _ = self
-                    .command_tx
-                    .send(Command::OpenPath(PathBuf::from(path)));
+                let _ = self.command_tx.send(Command::OpenPath(PathBuf::from(path)));
             }
             DoubleClickAction::ExtractHere | DoubleClickAction::ExtractToFolder => {
                 if let Some(dest) = decision.dest {
@@ -316,10 +313,7 @@ impl eframe::App for ZexApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        if let Some(path) = dropped
-            .into_iter()
-            .find(|path| is_supported_archive(path))
-        {
+        if let Some(path) = dropped.into_iter().find(|path| is_supported_archive(path)) {
             let _ = self.command_tx.send(Command::OpenPath(path));
         }
 
@@ -332,6 +326,7 @@ impl eframe::App for ZexApp {
             .map(str::to_owned);
         let header_state = HeaderState {
             brand,
+            language: self.settings.language,
             archive_name: archive_name.as_deref(),
             can_open: true,
             can_extract: self.listing.is_some(),
@@ -360,8 +355,7 @@ impl eframe::App for ZexApp {
                     .send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
             }
             HeaderAction::Close => {
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::Close);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
             _ => {}
         }

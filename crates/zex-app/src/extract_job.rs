@@ -195,12 +195,11 @@ mod tests {
         assert!(dest.join("dir/b.txt").exists());
         assert!(!dest.join("a.txt").exists());
         assert_eq!(report.bytes, 5);
-        assert!(
-            seen.lock()
-                .unwrap()
-                .iter()
-                .any(|event| matches!(event, ExtractProgress::Done))
-        );
+        assert!(seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| matches!(event, ExtractProgress::Done)));
     }
 
     #[test]
@@ -225,7 +224,11 @@ mod tests {
         make_zip(&archive, &[("a.txt", b"hello")]);
 
         let result = run_extract(
-            request(archive, dir.path().join("out"), Some(vec!["missing".into()])),
+            request(
+                archive,
+                dir.path().join("out"),
+                Some(vec!["missing".into()]),
+            ),
             &|_| {},
             CancelToken::new(),
         );

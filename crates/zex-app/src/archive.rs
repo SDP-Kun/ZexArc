@@ -331,8 +331,8 @@ mod tests {
 
     #[test]
     fn reports_gbk_override_from_fixture() {
-        let archive = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../testdata/encoding/gbk-flagged.zip");
+        let archive =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/encoding/gbk-flagged.zip");
 
         let listing = list_archive(&archive, None, Some("gbk")).unwrap();
 

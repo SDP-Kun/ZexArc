@@ -1,8 +1,8 @@
 //! 设置页。
 
 use zex_app::{
-    ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting, Settings,
-    ThemeSetting, ViewMode,
+    ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting, Settings, ThemeSetting,
+    ViewMode,
 };
 
 use crate::i18n::{t, Key};
@@ -88,7 +88,11 @@ pub fn show_settings(
             ui.horizontal(|ui| {
                 ui.label(t(language, Key::DefaultView));
                 if ui
-                    .selectable_value(&mut settings.default_view_mode, ViewMode::Tree, t(language, Key::ViewTree))
+                    .selectable_value(
+                        &mut settings.default_view_mode,
+                        ViewMode::Tree,
+                        t(language, Key::ViewTree),
+                    )
                     .changed()
                 {
                     action = SettingsAction::Changed;

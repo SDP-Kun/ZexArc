@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zex-core", "crates/zex-formats", "crates/zex-app", "tools/icon-gen", "apps/desktop/src-tauri", "apps/desktop-egui"]   # Task 8 加 Tauri 壳
+members = ["crates/zex-core", "crates/zex-formats", "crates/zex-app", "tools/icon-gen", "apps/desktop-egui"]
 
 [workspace.package]
 version = "0.1.0"

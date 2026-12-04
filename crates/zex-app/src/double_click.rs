@@ -5,9 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::settings::{
-    ConflictSetting, DoubleClickAction, DoubleClickSettings, EncodingSetting,
-};
+use crate::settings::{ConflictSetting, DoubleClickAction, DoubleClickSettings, EncodingSetting};
 
 /// 可识别的归档扩展名（不带前导点、小写）。
 pub const ARCHIVE_EXTENSIONS: &[&str] = &[
@@ -82,11 +80,7 @@ pub fn resolve_double_click(
 ///
 /// 已知占位符：`{archive_dir}`、`{archive_name}`、`{archive_stem}`、
 /// `{user_downloads}`；未知占位符原样保留，避免把写错的模板悄悄吞掉。
-pub fn expand_destination(
-    template: &str,
-    archive: &Path,
-    downloads: Option<&Path>,
-) -> PathBuf {
+pub fn expand_destination(template: &str, archive: &Path, downloads: Option<&Path>) -> PathBuf {
     let dir = archive_dir(archive);
     let name = archive_name(archive);
     let stem = archive_stem(&name);
@@ -121,8 +115,7 @@ pub fn archive_extension_key(path: &Path) -> Option<String> {
 
 /// 路径是否带受支持的归档扩展名（大小写不敏感，按最长后缀匹配）。
 pub fn is_supported_archive(path: &Path) -> bool {
-    archive_extension_key(path)
-        .is_some_and(|key| ARCHIVE_EXTENSIONS.contains(&key.as_str()))
+    archive_extension_key(path).is_some_and(|key| ARCHIVE_EXTENSIONS.contains(&key.as_str()))
 }
 
 /// 去掉受支持的最大后缀；没有受支持后缀时只去掉最后一段扩展名。
@@ -192,11 +185,7 @@ mod tests {
 
     #[test]
     fn user_downloads_falls_back_to_archive_dir() {
-        let out = expand_destination(
-            "{user_downloads}",
-            Path::new(r"C:\archives\a.7z"),
-            None,
-        );
+        let out = expand_destination("{user_downloads}", Path::new(r"C:\archives\a.7z"), None);
 
         assert_eq!(out, PathBuf::from(r"C:\archives"));
     }
@@ -205,13 +194,9 @@ mod tests {
     fn extract_to_folder_appends_the_stem() {
         let settings = settings_with(DoubleClickAction::ExtractToFolder);
 
-        let decision =
-            resolve_double_click(&settings, Path::new(r"C:\archives\sample.zip"), None);
+        let decision = resolve_double_click(&settings, Path::new(r"C:\archives\sample.zip"), None);
 
-        assert_eq!(
-            decision.dest,
-            Some(PathBuf::from(r"C:\archives\sample"))
-        );
+        assert_eq!(decision.dest, Some(PathBuf::from(r"C:\archives\sample")));
     }
 
     #[test]
@@ -219,8 +204,7 @@ mod tests {
         let mut settings = settings_with(DoubleClickAction::ExtractHere);
         settings.params.destination = r"{archive_dir}\out".into();
 
-        let decision =
-            resolve_double_click(&settings, Path::new(r"C:\archives\sample.zip"), None);
+        let decision = resolve_double_click(&settings, Path::new(r"C:\archives\sample.zip"), None);
 
         assert_eq!(decision.dest, Some(PathBuf::from(r"C:\archives\out")));
     }

@@ -20,7 +20,10 @@ pub fn show_status_bar(
     ui.horizontal(|ui| {
         let files: Vec<&Entry> = entries.iter().filter(|entry| !entry.is_dir).collect();
         let total = files.iter().filter_map(|entry| entry.size).sum::<u64>();
-        let compressed = files.iter().filter_map(|entry| entry.compressed).sum::<u64>();
+        let compressed = files
+            .iter()
+            .filter_map(|entry| entry.compressed)
+            .sum::<u64>();
 
         ui.label(format!(
             "{} 个项目 · 共 {} · 压缩后 {}",

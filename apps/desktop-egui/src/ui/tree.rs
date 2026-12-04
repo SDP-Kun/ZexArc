@@ -46,10 +46,7 @@ pub fn build_tree(entries: &[Entry]) -> Vec<TreeNode> {
 }
 
 /// 按展开状态过滤出应显示的节点（折叠目录的子项不显示）。
-pub fn visible_nodes<'a>(
-    nodes: &'a [TreeNode],
-    expanded: &HashSet<String>,
-) -> Vec<&'a TreeNode> {
+pub fn visible_nodes<'a>(nodes: &'a [TreeNode], expanded: &HashSet<String>) -> Vec<&'a TreeNode> {
     let mut visible = Vec::new();
     let mut hidden_below: Option<usize> = None;
 
@@ -81,11 +78,12 @@ pub fn show_tree(
         ui.horizontal(|ui| {
             ui.add_space(node.depth as f32 * 12.0);
             if node.is_dir {
-                let arrow = if expanded.contains(&node.path) { "▾" } else { "▸" };
-                if ui
-                    .add(egui::Button::new(arrow).frame(false))
-                    .clicked()
-                {
+                let arrow = if expanded.contains(&node.path) {
+                    "▾"
+                } else {
+                    "▸"
+                };
+                if ui.add(egui::Button::new(arrow).frame(false)).clicked() {
                     if expanded.contains(&node.path) {
                         expanded.remove(&node.path);
                     } else {
@@ -97,13 +95,8 @@ pub fn show_tree(
             }
 
             let selected = *current_dir == node.path;
-            if ui
-                .selectable_label(selected, &node.name)
-                .clicked()
-            {
-                if node.is_dir {
-                    *current_dir = node.path.clone();
-                }
+            if ui.selectable_label(selected, &node.name).clicked() && node.is_dir {
+                *current_dir = node.path.clone();
             }
         });
     }

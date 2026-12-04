@@ -1,6 +1,9 @@
-﻿//! 合并标题栏 + 工具栏。
+//! 合并标题栏 + 工具栏。
 
 use egui::{Align, Button, Layout, RichText, Sense, ViewportCommand};
+use zex_app::LanguageSetting;
+
+use crate::i18n::{t, Key};
 
 /// 合并行的动作。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +19,7 @@ pub enum HeaderAction {
 /// 渲染合并行所需的只读状态。
 pub struct HeaderState<'a> {
     pub brand: &'a str,
+    pub language: LanguageSetting,
     pub archive_name: Option<&'a str>,
     pub can_open: bool,
     pub can_extract: bool,
@@ -30,13 +34,16 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
         ui.add_space(6.0);
 
         if ui
-            .add_enabled(state.can_open, Button::new("打开"))
+            .add_enabled(state.can_open, Button::new(t(state.language, Key::Open)))
             .clicked()
         {
             action = HeaderAction::Open;
         }
         if ui
-            .add_enabled(state.can_extract, Button::new("解压到…"))
+            .add_enabled(
+                state.can_extract,
+                Button::new(t(state.language, Key::Extract)),
+            )
             .clicked()
         {
             action = HeaderAction::Extract;

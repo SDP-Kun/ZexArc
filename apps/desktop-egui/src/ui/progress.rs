@@ -62,31 +62,35 @@ pub fn show_progress(ctx: &egui::Context, state: &ExtractUiState) -> ProgressAct
     }
 
     let mut action = ProgressAction::None;
-    egui::Window::new(if state.done { "解压完成" } else { "正在解压" })
-        .collapsible(false)
-        .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.set_min_width(360.0);
-            ui.label(if state.entry.is_empty() {
-                "准备中…"
-            } else {
-                state.entry.as_str()
-            });
-            ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
-
-            if let Some(error) = &state.error {
-                ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
-            }
-
-            if state.running {
-                if ui.button("取消").clicked() {
-                    action = ProgressAction::Cancel;
-                }
-            } else if ui.button("关闭").clicked() {
-                action = ProgressAction::Dismiss;
-            }
+    egui::Window::new(if state.done {
+        "解压完成"
+    } else {
+        "正在解压"
+    })
+    .collapsible(false)
+    .resizable(false)
+    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+    .show(ctx, |ui| {
+        ui.set_min_width(360.0);
+        ui.label(if state.entry.is_empty() {
+            "准备中…"
+        } else {
+            state.entry.as_str()
         });
+        ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
+
+        if let Some(error) = &state.error {
+            ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
+        }
+
+        if state.running {
+            if ui.button("取消").clicked() {
+                action = ProgressAction::Cancel;
+            }
+        } else if ui.button("关闭").clicked() {
+            action = ProgressAction::Dismiss;
+        }
+    });
 
     action
 }
