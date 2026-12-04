@@ -146,31 +146,42 @@ pub fn show_file_table(
 
                 // 第一行固定是「向上一层」。
                 if has_parent && index == 0 {
-                    let mut row_double = false;
+                    let mut row_up = false;
                     row.col(|ui| {
                         ui.add_space(2.0);
                         let (icon_rect, _) =
                             ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
                         icons::paint_folder(ui.painter(), icon_rect, p.text2);
                         ui.add_space(6.0);
-                        ui.label(RichText::new("..").size(13.0).color(p.text));
-                        let response = ui.interact(
-                            ui.max_rect(),
-                            ui.scope_id().with("zx-row-click"),
-                            Sense::click(),
+                        let response = ui.add(
+                            egui::Label::new(RichText::new("..").size(13.0).color(p.text))
+                                .sense(Sense::click()),
                         );
-                        if response.double_clicked() {
-                            row_double = true;
+                        if response.clicked() || response.double_clicked() {
+                            row_up = true;
                         }
                     });
-                    row.col(|ui| cell_double_click(ui, &mut row_double));
-                    row.col(|ui| cell_double_click(ui, &mut row_double));
-                    row.col(|ui| cell_double_click(ui, &mut row_double));
-                    row.col(|ui| cell_double_click(ui, &mut row_double));
-                    if row.response().interact(Sense::click()).double_clicked() {
-                        row_double = true;
-                    }
-                    if row_double {
+                    row.col(|ui| {
+                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
+                            row_up = true;
+                        }
+                    });
+                    row.col(|ui| {
+                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
+                            row_up = true;
+                        }
+                    });
+                    row.col(|ui| {
+                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
+                            row_up = true;
+                        }
+                    });
+                    row.col(|ui| {
+                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
+                            row_up = true;
+                        }
+                    });
+                    if row_up {
                         activated = Some(TableActivation::Up);
                     }
                     return;
@@ -264,15 +275,6 @@ fn cell_click(ui: &mut egui::Ui, clicked: &mut bool, double: &mut bool) {
         Sense::click(),
     );
     *clicked |= response.clicked();
-    *double |= response.double_clicked();
-}
-
-fn cell_double_click(ui: &mut egui::Ui, double: &mut bool) {
-    let response = ui.interact(
-        ui.max_rect(),
-        ui.scope_id().with("zx-row-click"),
-        Sense::click(),
-    );
     *double |= response.double_clicked();
 }
 
