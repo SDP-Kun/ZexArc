@@ -32,47 +32,51 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
     let p = palette(ui.ctx());
     let mut action = HeaderAction::None;
 
-    ui.horizontal(|ui| {
-        // 品牌：27px 圆角方块 + 名称。
-        let (mark_rect, _) = ui.allocate_exact_size(egui::vec2(27.0, 27.0), Sense::hover());
-        ui.painter().rect_filled(mark_rect, 7.0, p.accent);
-        icons::paint_archive_mark(ui.painter(), mark_rect.shrink(6.0), p.accent_contrast);
-        ui.add_space(2.0);
-        ui.label(RichText::new(state.brand).size(14.0).strong().color(p.text));
-        ui.add_space(8.0);
-
-        if zx_button(ui, &p, t(state.language, Key::Open), false, state.can_open).clicked() {
-            action = HeaderAction::Open;
-        }
-        if zx_button(
-            ui,
-            &p,
-            t(state.language, Key::Extract),
-            true,
-            state.can_extract,
-        )
-        .clicked()
-        {
-            action = HeaderAction::Extract;
-        }
-
-        if let Some(name) = state.archive_name {
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 52.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            // 品牌：27px 圆角方块 + 名称。
+            let (mark_rect, _) = ui.allocate_exact_size(egui::vec2(27.0, 27.0), Sense::hover());
+            ui.painter().rect_filled(mark_rect, 7.0, p.accent);
+            icons::paint_archive_mark(ui.painter(), mark_rect.shrink(6.0), p.accent_contrast);
+            ui.add_space(2.0);
+            ui.label(RichText::new(state.brand).size(14.0).strong().color(p.text));
             ui.add_space(8.0);
-            ui.label(RichText::new(name).size(12.5).color(p.text2));
-        }
 
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if window_button(ui, &p, WindowGlyph::Close).clicked() {
-                action = HeaderAction::Close;
+            if zx_button(ui, &p, t(state.language, Key::Open), false, state.can_open).clicked() {
+                action = HeaderAction::Open;
             }
-            if window_button(ui, &p, WindowGlyph::Maximize).clicked() {
-                action = HeaderAction::Maximize;
+            if zx_button(
+                ui,
+                &p,
+                t(state.language, Key::Extract),
+                true,
+                state.can_extract,
+            )
+            .clicked()
+            {
+                action = HeaderAction::Extract;
             }
-            if window_button(ui, &p, WindowGlyph::Minimize).clicked() {
-                action = HeaderAction::Minimize;
+
+            if let Some(name) = state.archive_name {
+                ui.add_space(8.0);
+                ui.label(RichText::new(name).size(12.5).color(p.text2));
             }
-        });
-    });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if window_button(ui, &p, WindowGlyph::Close).clicked() {
+                    action = HeaderAction::Close;
+                }
+                if window_button(ui, &p, WindowGlyph::Maximize).clicked() {
+                    action = HeaderAction::Maximize;
+                }
+                if window_button(ui, &p, WindowGlyph::Minimize).clicked() {
+                    action = HeaderAction::Minimize;
+                }
+            });
+        },
+    );
 
     // 按钮之外的整行作为无边框窗口的拖拽区。
     let response = ui.interact(
