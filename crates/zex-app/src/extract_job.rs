@@ -2,7 +2,7 @@
 //!
 //! 列表与解压必须使用同一个编码覆盖，否则条目名对不上、落盘会乱码。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::extract::{extract, ConflictPolicy, ExtractOptions, ExtractReport};
@@ -68,6 +68,53 @@ pub fn run_extract(
         &ProgressAdapter(progress),
         &cancel,
     )
+}
+
+/// 解压单个条目到目录，并返回实际落盘路径。
+///
+/// 用于「用默认程序打开归档内文件」：调用方传入临时目录或用户选择的目录。
+/// `ConflictPolicy::Rename` 时通过 [`ExtractReport::renamed`] 找到改名后的文件。
+pub fn extract_entry_to(
+    archive: &Path,
+    entry: &str,
+    dest: &Path,
+    conflict: ConflictPolicy,
+    password: Option<&str>,
+    encoding: Option<&str>,
+) -> Result<PathBuf, ArchiveError> {
+    let request = ExtractRequest {
+        archive: archive.to_path_buf(),
+        dest: dest.to_path_buf(),
+        conflict,
+        entries: Some(vec![entry.to_owned()]),
+        password: password.map(str::to_owned),
+        encoding: encoding.map(str::to_owned),
+    };
+    let report = run_extract(request, &|_| {}, CancelToken::new())?;
+
+    let mut target = dest.to_path_buf();
+    for segment in entry.split('/').filter(|segment| !segment.is_empty()) {
+        target.push(segment);
+    }
+
+    if let Some((_, renamed)) = report
+        .renamed
+        .iter()
+        .find(|(original, _)| original == entry)
+    {
+        target = target
+            .parent()
+            .map(|parent| parent.join(renamed))
+            .unwrap_or_else(|| dest.join(renamed));
+    }
+
+    if !target.is_file() {
+        return Err(ArchiveError::new(
+            ErrorKind::Io,
+            format!("entry was not extracted: {entry}"),
+        ));
+    }
+    Ok(target)
 }
 
 /// 按选择过滤条目；`None` 保持全量。
@@ -234,5 +281,50 @@ mod tests {
         );
 
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn extracts_a_single_entry_and_returns_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("sample.zip");
+        make_zip(&archive, &[("docs/inner.txt", b"hello")]);
+        let dest = dir.path().join("open");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        let path = extract_entry_to(
+            &archive,
+            "docs/inner.txt",
+            &dest,
+            ConflictPolicy::Overwrite,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(path, dest.join("docs").join("inner.txt"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn reports_the_renamed_path_when_the_target_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("sample.zip");
+        make_zip(&archive, &[("run.exe", b"binary")]);
+        let dest = dir.path().join("open");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("run.exe"), b"old").unwrap();
+
+        let path = extract_entry_to(
+            &archive,
+            "run.exe",
+            &dest,
+            ConflictPolicy::Rename,
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(path.file_name().unwrap(), "run (1).exe");
+        assert_eq!(std::fs::read(&path).unwrap(), b"binary");
     }
 }

@@ -13,6 +13,11 @@ use crate::double_click::is_supported_archive;
 /// 默认监听端口。
 pub const DEFAULT_PORT: u16 = 47_823;
 
+/// 第二实例「只把已有窗口带到前台」时发送的哨兵。
+///
+/// 正常转发的内容是文件路径，不可能以 `\u{1}` 开头。
+pub const SHOW_SENTINEL: &str = "\u{1}";
+
 /// 首个实例持有的监听线程。
 pub struct SingleInstance {
     pub port: u16,
@@ -72,6 +77,16 @@ pub fn forward_to(port: u16, path: &str) -> std::io::Result<()> {
     stream.flush()
 }
 
+/// 请求已运行实例把窗口带到前台。
+pub fn forward_show() -> std::io::Result<()> {
+    forward_show_to(DEFAULT_PORT)
+}
+
+/// 请求指定端口的实例把窗口带到前台。
+pub fn forward_show_to(port: u16) -> std::io::Result<()> {
+    forward_to(port, SHOW_SENTINEL)
+}
+
 /// 从命令行参数里挑第一个「存在且受支持」的归档。
 pub fn archive_from_args(args: impl Iterator<Item = String>) -> Option<String> {
     for arg in args {
@@ -116,6 +131,23 @@ mod tests {
         let second = acquire_on(first.port, |_| {}).unwrap();
 
         assert!(second.is_none());
+    }
+
+    #[test]
+    fn show_request_reaches_the_first_instance() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let first = acquire_on(0, move |message| {
+            let _ = tx.send(message);
+        })
+        .unwrap()
+        .expect("the first instance should acquire the port");
+
+        forward_show_to(first.port).unwrap();
+
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(3)).unwrap(),
+            SHOW_SENTINEL
+        );
     }
 
     #[test]

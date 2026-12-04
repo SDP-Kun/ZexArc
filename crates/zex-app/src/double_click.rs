@@ -113,6 +113,59 @@ pub fn archive_extension_key(path: &Path) -> Option<String> {
     }
 }
 
+/// 归档条目是否属于「运行前必须确认」的可执行类型。
+///
+/// 只检查最后一段的最后一个扩展名；`notes.exe.txt` 不算。Windows 会忽略
+/// 文件名末尾的空格和点，这里同样先去掉再判断。
+pub fn is_executable_entry(path: &str) -> bool {
+    const EXECUTABLE_EXTENSIONS: &[&str] = &[
+        "exe",
+        "bat",
+        "cmd",
+        "com",
+        "scr",
+        "msi",
+        "ps1",
+        "vbs",
+        "hta",
+        "lnk",
+        "js",
+        "jse",
+        "wsf",
+        "wsh",
+        "cpl",
+        "msc",
+        "pif",
+        "application",
+        "appref-ms",
+        "reg",
+        "vbe",
+        "jar",
+        "chm",
+        "settingcontent-ms",
+        "msix",
+        "appx",
+        "appxbundle",
+        "msixbundle",
+        "appinstaller",
+    ];
+
+    let trimmed = path.trim_end_matches(['/', '\\']);
+    let name = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches([' ', '.']);
+    let Some((_, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if extension.is_empty() {
+        return false;
+    }
+    let extension = extension.to_ascii_lowercase();
+    EXECUTABLE_EXTENSIONS.contains(&extension.as_str())
+}
+
 /// 路径是否带受支持的归档扩展名（大小写不敏感，按最长后缀匹配）。
 pub fn is_supported_archive(path: &Path) -> bool {
     archive_extension_key(path).is_some_and(|key| ARCHIVE_EXTENSIONS.contains(&key.as_str()))
@@ -226,5 +279,21 @@ mod tests {
         assert!(is_supported_archive(Path::new("a.zip")));
         assert!(!is_supported_archive(Path::new("notes.txt")));
         assert!(!is_supported_archive(Path::new("README")));
+    }
+
+    #[test]
+    fn detects_executables_by_the_last_extension() {
+        assert!(is_executable_entry("setup.exe"));
+        assert!(is_executable_entry("tools/run.EXE"));
+        assert!(is_executable_entry("scripts/install.bat"));
+        assert!(is_executable_entry(r"dir\thing.ps1"));
+        assert!(is_executable_entry("link.lnk"));
+        assert!(is_executable_entry("weird.exe. "));
+        assert!(is_executable_entry("report.application"));
+        assert!(!is_executable_entry("notes.exe.txt"));
+        assert!(!is_executable_entry("folder.exe/readme.txt"));
+        assert!(!is_executable_entry("README"));
+        assert!(!is_executable_entry("archive.zip"));
+        assert!(!is_executable_entry("dir/"));
     }
 }

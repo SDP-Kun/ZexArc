@@ -6,20 +6,25 @@
 pub mod archive;
 pub mod double_click;
 pub mod extract_job;
+pub mod open_cache;
 pub mod settings;
 pub mod single_instance;
 
 pub use archive::{encoding_slug, list_archive, parse_encoding_slug, ArchiveListing};
 pub use double_click::{
-    archive_extension_key, expand_destination, is_supported_archive, resolve_double_click,
-    DoubleClickDecision, ARCHIVE_EXTENSIONS,
+    archive_extension_key, expand_destination, is_executable_entry, is_supported_archive,
+    resolve_double_click, DoubleClickDecision, ARCHIVE_EXTENSIONS,
 };
-pub use extract_job::{filter_entries, run_extract, ExtractProgress, ExtractRequest};
+pub use extract_job::{
+    extract_entry_to, filter_entries, run_extract, ExtractProgress, ExtractRequest,
+};
+pub use open_cache::{cleanup_open_cache, open_cache_dir, unique_open_dir, unique_open_dir_in};
 pub use settings::{
     load_settings, save_settings, settings_path, ConflictSetting, DoubleClickAction,
     DoubleClickOverride, DoubleClickParams, DoubleClickSettings, EncodingSetting, LanguageSetting,
     Settings, ThemeSetting, ViewMode,
 };
 pub use single_instance::{
-    acquire, acquire_on, archive_from_args, forward, forward_to, SingleInstance,
+    acquire, acquire_on, archive_from_args, forward, forward_show, forward_show_to, forward_to,
+    SingleInstance, SHOW_SENTINEL,
 };
