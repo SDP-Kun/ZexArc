@@ -1,5 +1,7 @@
+pub mod dialogs;
 pub mod file_table;
 pub mod header;
+pub mod progress;
 pub mod status_bar;
 pub mod tree;
 
