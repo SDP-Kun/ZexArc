@@ -108,6 +108,7 @@ pub fn show_file_table(
     selected: &mut Option<String>,
 ) -> Option<TableActivation> {
     let p = palette(ui.ctx());
+    let ctx = ui.ctx().clone();
     let has_parent = !current_dir.is_empty();
     let row_count = entries.len() + usize::from(has_parent);
     let mut activated = None;
@@ -146,42 +147,20 @@ pub fn show_file_table(
 
                 // 第一行固定是「向上一层」。
                 if has_parent && index == 0 {
-                    let mut row_up = false;
-                    row.col(|ui| {
+                    let (r0, _) = row.col(|ui| {
                         ui.add_space(2.0);
                         let (icon_rect, _) =
                             ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
                         icons::paint_folder(ui.painter(), icon_rect, p.text2);
                         ui.add_space(6.0);
-                        let response = ui.add(
-                            egui::Label::new(RichText::new("..").size(13.0).color(p.text))
-                                .sense(Sense::click()),
-                        );
-                        if response.clicked() || response.double_clicked() {
-                            row_up = true;
-                        }
+                        ui.label(RichText::new("..").size(13.0).color(p.text));
                     });
-                    row.col(|ui| {
-                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
-                            row_up = true;
-                        }
-                    });
-                    row.col(|ui| {
-                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
-                            row_up = true;
-                        }
-                    });
-                    row.col(|ui| {
-                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
-                            row_up = true;
-                        }
-                    });
-                    row.col(|ui| {
-                        if ui.allocate_rect(ui.max_rect(), Sense::click()).clicked() {
-                            row_up = true;
-                        }
-                    });
-                    if row_up {
+                    let (r1, _) = row.col(|_| {});
+                    let (r2, _) = row.col(|_| {});
+                    let (r3, _) = row.col(|_| {});
+                    let (r4, _) = row.col(|_| {});
+                    let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
+                    if row_hit(&ctx, row_rect).1 {
                         activated = Some(TableActivation::Up);
                     }
                     return;
@@ -190,10 +169,8 @@ pub fn show_file_table(
                 let entry = &entries[index - usize::from(has_parent)];
                 let is_selected = selected.as_deref() == Some(entry.path.as_str());
                 row.set_selected(is_selected);
-                let mut row_clicked = false;
-                let mut row_double = false;
 
-                row.col(|ui| {
+                let (r0, _) = row.col(|ui| {
                     ui.add_space(2.0);
                     let (icon_rect, _) =
                         ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
@@ -215,21 +192,13 @@ pub fn show_file_table(
                         RichText::new(name).size(13.0).color(p.text)
                     };
                     ui.label(text);
-                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
-                row.col(|ui| {
-                    right_label(ui, &format_bytes(entry.size), p.text2, 12.0);
-                    cell_click(ui, &mut row_clicked, &mut row_double);
-                });
-                row.col(|ui| {
-                    right_label(ui, &format_bytes(entry.compressed), p.text2, 12.0);
-                    cell_click(ui, &mut row_clicked, &mut row_double);
-                });
-                row.col(|ui| {
-                    ratio_cell(ui, entry, p.track, p.accent, p.text2);
-                    cell_click(ui, &mut row_clicked, &mut row_double);
-                });
-                row.col(|ui| {
+                let (r1, _) =
+                    row.col(|ui| right_label(ui, &format_bytes(entry.size), p.text2, 12.0));
+                let (r2, _) =
+                    row.col(|ui| right_label(ui, &format_bytes(entry.compressed), p.text2, 12.0));
+                let (r3, _) = row.col(|ui| ratio_cell(ui, entry, p.track, p.accent, p.text2));
+                let (r4, _) = row.col(|ui| {
                     right_label(
                         ui,
                         &entry
@@ -239,21 +208,14 @@ pub fn show_file_table(
                         p.text2,
                         12.0,
                     );
-                    cell_click(ui, &mut row_clicked, &mut row_double);
                 });
 
-                let row_response = row.response().interact(Sense::click());
-                if row_response.clicked() {
-                    row_clicked = true;
-                }
-                if row_response.double_clicked() {
-                    row_double = true;
-                }
-
-                if row_clicked {
+                let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
+                let (clicked, double_clicked) = row_hit(&ctx, row_rect);
+                if clicked {
                     *selected = Some(entry.path.as_str().to_owned());
                 }
-                if row_double {
+                if double_clicked {
                     activated = Some(TableActivation::Open(entry.path.as_str().to_owned()));
                 }
             });
@@ -268,14 +230,22 @@ fn right_label(ui: &mut egui::Ui, text: &str, color: Color32, size: f32) {
     });
 }
 
-fn cell_click(ui: &mut egui::Ui, clicked: &mut bool, double: &mut bool) {
-    let response = ui.interact(
-        ui.max_rect(),
-        ui.scope_id().with("zx-row-click"),
-        Sense::click(),
-    );
-    *clicked |= response.clicked();
-    *double |= response.double_clicked();
+/// 按行矩形和当前指针位置判断单击/双击，不依赖单元格内的交互层级。
+fn row_hit(ctx: &egui::Context, rect: egui::Rect) -> (bool, bool) {
+    let Some(pointer) = ctx.pointer_latest_pos() else {
+        return (false, false);
+    };
+    if !rect.contains(pointer) {
+        return (false, false);
+    }
+    ctx.input(|input| {
+        (
+            input.pointer.button_clicked(egui::PointerButton::Primary),
+            input
+                .pointer
+                .button_double_clicked(egui::PointerButton::Primary),
+        )
+    })
 }
 
 /// 40×3 的压缩率条 + 百分比。
