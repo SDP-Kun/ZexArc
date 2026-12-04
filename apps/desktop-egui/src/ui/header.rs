@@ -32,6 +32,16 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
     let p = palette(ui.ctx());
     let mut action = HeaderAction::None;
 
+    // 拖拽区先铺在整行底层；按钮随后添加，交互层级更高，能正常点击。
+    let drag_response = ui.interact(
+        ui.max_rect(),
+        ui.scope_id().with("zx-header-drag"),
+        Sense::drag(),
+    );
+    if drag_response.drag_started() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+
     ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 52.0),
         egui::Layout::left_to_right(egui::Align::Center),
@@ -77,16 +87,6 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
             });
         },
     );
-
-    // 按钮之外的整行作为无边框窗口的拖拽区。
-    let response = ui.interact(
-        ui.max_rect(),
-        ui.scope_id().with("zx-header-drag"),
-        Sense::drag(),
-    );
-    if response.drag_started() {
-        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
-    }
 
     action
 }
