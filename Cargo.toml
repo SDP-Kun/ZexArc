@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zex-core", "crates/zex-formats", "crates/zex-app", "tools/icon-gen", "apps/desktop/src-tauri"]   # Task 8 加 Tauri 壳
+members = ["crates/zex-core", "crates/zex-formats", "crates/zex-app", "tools/icon-gen", "apps/desktop/src-tauri", "apps/desktop-egui"]   # Task 8 加 Tauri 壳
 
 [workspace.package]
 version = "0.1.0"
@@ -11,6 +11,7 @@ license = "MIT OR Apache-2.0"
 [workspace.dependencies]
 zex-core = { path = "crates/zex-core" }
 zex-formats = { path = "crates/zex-formats" }
+zex-app = { path = "crates/zex-app" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 encoding_rs = "0.8"
