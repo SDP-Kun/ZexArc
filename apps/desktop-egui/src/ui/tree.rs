@@ -69,7 +69,14 @@ pub fn visible_nodes<'a>(nodes: &'a [TreeNode], expanded: &HashSet<String>) -> V
     visible
 }
 
-/// 画出目录树；点击目录切换当前目录。
+/// 切换目录的展开状态。
+fn toggle_expanded(expanded: &mut HashSet<String>, path: &str) {
+    if !expanded.remove(path) {
+        expanded.insert(path.to_owned());
+    }
+}
+
+/// 画出目录树；点击目录切换当前目录，双击展开或折叠。
 pub fn show_tree(
     ui: &mut egui::Ui,
     nodes: &[TreeNode],
@@ -94,17 +101,26 @@ pub fn show_tree(
             .inner_margin(egui::Margin::symmetric(4, 2))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add_space(node.depth as f32 * 12.0);
+                    if node.depth > 0 {
+                        let (_, indent) = ui.allocate_exact_size(
+                            egui::vec2(node.depth as f32 * 12.0, 22.0),
+                            egui::Sense::click(),
+                        );
+                        if indent.double_clicked() && node.is_dir {
+                            toggle_expanded(expanded, &node.path);
+                        }
+                    }
 
                     if node.is_dir {
                         let (rect, response) =
                             ui.allocate_exact_size(egui::vec2(18.0, 22.0), egui::Sense::click());
                         let open = expanded.contains(&node.path);
                         if response.clicked() {
-                            if open {
-                                expanded.remove(&node.path);
-                            } else {
-                                expanded.insert(node.path.clone());
+                            toggle_expanded(expanded, &node.path);
+                            // 双击的第二下如果同时算作 clicked，这里再切换一次，
+                            // 让整个双击的净效果仍是一次展开/折叠。
+                            if response.double_clicked() {
+                                toggle_expanded(expanded, &node.path);
                             }
                         }
                         crate::ui::icons::paint_twisty(ui.painter(), rect, open, p.text2);
@@ -112,21 +128,27 @@ pub fn show_tree(
                         ui.add_space(18.0);
                     }
 
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::hover());
+                    let (icon_rect, icon_response) =
+                        ui.allocate_exact_size(egui::vec2(15.0, 15.0), egui::Sense::click());
                     if node.is_dir {
                         crate::ui::icons::paint_folder(ui.painter(), icon_rect, p.text2);
                     } else {
                         crate::ui::icons::paint_file(ui.painter(), icon_rect, p.text2);
                     }
+                    if icon_response.double_clicked() && node.is_dir {
+                        toggle_expanded(expanded, &node.path);
+                    }
 
                     ui.add_space(4.0);
-                    let label = ui.selectable_label(
-                        false,
-                        egui::RichText::new(&node.name).size(12.5).color(color),
+                    let label = ui.add(
+                        egui::Label::new(egui::RichText::new(&node.name).size(12.5).color(color))
+                            .sense(egui::Sense::click()),
                     );
                     if label.clicked() && node.is_dir {
                         *current_dir = node.path.clone();
+                    }
+                    if label.double_clicked() && node.is_dir {
+                        toggle_expanded(expanded, &node.path);
                     }
                 });
             });
