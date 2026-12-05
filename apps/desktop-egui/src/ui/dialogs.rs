@@ -36,6 +36,8 @@ pub struct AskPrompt {
     pub open_folder_after: bool,
     /// `None` 时显示处理方式选择；选定解压方式后才显示参数。
     pub choice: Option<AskChoice>,
+    /// 勾选后把本次选择写回「打开压缩包时」设置，不再重复询问。
+    pub remember: bool,
 }
 
 /// 「先询问」确认后的参数。
@@ -67,7 +69,8 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
             ui.label(&prompt.archive);
 
             if prompt.choice.is_none() {
-                ui.label("选择处理方式；取消即什么都不做，不会打开方寸。");
+                ui.label("选择处理方式；取消会直接打开列表，不会留下空窗口。");
+                ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
                 ui.add_space(8.0);
                 if ui
                     .add_sized([400.0, 30.0], egui::Button::new("打开列表"))
@@ -88,7 +91,7 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
                     prompt.choice = Some(AskChoice::ExtractToFolder);
                 }
                 if ui
-                    .add_sized([400.0, 30.0], egui::Button::new("取消（什么都不做）"))
+                    .add_sized([400.0, 30.0], egui::Button::new("取消（打开列表）"))
                     .clicked()
                 {
                     action = AskAction::Cancel;
@@ -125,6 +128,7 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
             });
 
             ui.checkbox(&mut prompt.open_folder_after, "解压后打开文件夹");
+            ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
 
             ui.horizontal(|ui| {
                 if ui.button("返回").clicked() {

@@ -60,6 +60,7 @@ struct AskState {
     encoding: EncodingSetting,
     open_folder_after: bool,
     choice: Option<AskChoice>,
+    remember: bool,
 }
 
 /// 右键菜单状态：条目路径与屏幕坐标。
@@ -523,6 +524,7 @@ impl ZexApp {
                     encoding: decision.encoding,
                     open_folder_after: decision.open_folder_after,
                     choice: None,
+                    remember: true,
                 });
             }
             DoubleClickAction::None => {}
@@ -1033,6 +1035,23 @@ impl ZexApp {
         }
     }
 
+    /// 勾选「记住」后，把本次选择写回打开压缩包时的默认动作。
+    fn remember_double_click(&mut self, action: DoubleClickAction) {
+        self.settings.double_click.default_action = action;
+        let _ = save_settings(&settings_path(), &self.settings);
+    }
+
+    /// 询问框里选择「打开列表」或取消时，都直接加载归档，避免留下空窗口。
+    fn open_ask_archive(&mut self, path: PathBuf) {
+        let request = OpenRequest {
+            path,
+            password: None,
+            encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
+        };
+        self.open_request = Some(request.clone());
+        let _ = self.command_tx.send(Command::OpenPath(request));
+    }
+
     fn show_overlays(&mut self, ctx: &egui::Context) {
         if self.close_confirm {
             let mut confirm = false;
@@ -1410,9 +1429,17 @@ impl ZexApp {
                 encoding: ask.encoding,
                 open_folder_after: ask.open_folder_after,
                 choice: ask.choice,
+                remember: ask.remember,
             };
             match show_ask_prompt(ctx, &mut prompt) {
                 AskAction::Confirm(confirmation) => {
+                    if prompt.remember {
+                        let action = match confirmation.choice {
+                            AskChoice::ExtractHere => DoubleClickAction::ExtractHere,
+                            AskChoice::ExtractToFolder => DoubleClickAction::ExtractToFolder,
+                        };
+                        self.remember_double_click(action);
+                    }
                     let dest = match confirmation.choice {
                         AskChoice::ExtractHere => ask.here_dest,
                         AskChoice::ExtractToFolder => ask.folder_dest,
@@ -1425,21 +1452,18 @@ impl ZexApp {
                         confirmation.open_folder_after,
                     );
                 }
-                AskAction::OpenList => {
-                    let request = OpenRequest {
-                        path: ask.path,
-                        password: None,
-                        encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
-                    };
-                    self.open_request = Some(request.clone());
-                    let _ = self.command_tx.send(Command::OpenPath(request));
+                AskAction::OpenList | AskAction::Cancel => {
+                    if prompt.remember {
+                        self.remember_double_click(DoubleClickAction::Open);
+                    }
+                    self.open_ask_archive(ask.path);
                 }
-                AskAction::Cancel => {}
                 AskAction::None => {
                     ask.conflict = prompt.conflict;
                     ask.encoding = prompt.encoding;
                     ask.open_folder_after = prompt.open_folder_after;
                     ask.choice = prompt.choice;
+                    ask.remember = prompt.remember;
                     self.ask = Some(ask);
                 }
             }
