@@ -60,6 +60,8 @@ fn main() -> eframe::Result {
             std::process::exit(2);
         }
     };
+    let has_archive = zex_app::archive_from_args(args.iter().cloned()).is_some();
+    let opens_new_window = opens_new_window(new_window, parsed.as_ref(), has_archive);
     let initial = if new_window {
         zex_app::archive_from_args(args.iter().cloned())
             .map(|path| ShellCommand::Open(PathBuf::from(path)))
@@ -72,13 +74,24 @@ fn main() -> eframe::Result {
 
     let (forward_tx, forward_rx) = std::sync::mpsc::channel();
     let instance = if new_window {
-        // 嵌套压缩包使用独立窗口，不参与单实例。
+        // 由已有实例派生出的新窗口不参与单实例。
         None
     } else {
         match zex_app::acquire(move |message| {
             let _ = forward_tx.send(message);
+            app::wake_forward_ui();
         }) {
             Ok(Some(instance)) => Some(instance),
+            // 已有实例时为另一个归档派生 --new-window 子进程；原实例继续持有
+            // 单实例服务，无参数启动仍能聚焦它。
+            Ok(None) if opens_new_window => {
+                if let Some(command) = &initial {
+                    if spawn_new_window(command).is_err() {
+                        let _ = zex_app::forward(&zex_app::encode_forward(command));
+                    }
+                }
+                return Ok(());
+            }
             Ok(None) => {
                 if let Some(command) = &initial {
                     let _ = zex_app::forward(&zex_app::encode_forward(command));
@@ -133,6 +146,28 @@ fn window_icon() -> Option<egui::IconData> {
     })
 }
 
+/// 为另一个归档派生一个独立窗口进程。
+fn spawn_new_window(command: &ShellCommand) -> Result<(), String> {
+    let path = match command {
+        ShellCommand::Activate(path) | ShellCommand::Open(path) => path,
+        _ => return Err("not an archive-open command".to_owned()),
+    };
+    let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+    std::process::Command::new(executable)
+        .arg("--new-window")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// 打开另一个归档时使用独立窗口；无参数启动仍复用已运行实例。
+fn opens_new_window(new_window: bool, command: Option<&ShellCommand>, has_archive: bool) -> bool {
+    new_window
+        || matches!(command, Some(ShellCommand::Open(_)))
+        || (command.is_none() && has_archive)
+}
+
 fn register_shell() -> eframe::Result {
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("zex-arch: cannot locate the executable");
@@ -162,4 +197,32 @@ fn register_shell() -> eframe::Result {
         eprintln!("zex-arch: register shell failed: {error}");
     }
     std::process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bare_archive_launch_opens_a_new_window() {
+        assert!(opens_new_window(false, None, true));
+        assert!(!opens_new_window(false, None, false));
+    }
+
+    #[test]
+    fn shell_extract_still_uses_the_single_instance_queue() {
+        let command = ShellCommand::ExtractHere(vec![PathBuf::from("a.zip")]);
+        assert!(!opens_new_window(false, Some(&command), true));
+    }
+
+    #[test]
+    fn shell_open_opens_a_new_window() {
+        let command = ShellCommand::Open(PathBuf::from("a.zip"));
+        assert!(opens_new_window(false, Some(&command), true));
+    }
+
+    #[test]
+    fn new_window_flag_always_opens_a_new_window() {
+        assert!(opens_new_window(true, None, false));
+    }
 }

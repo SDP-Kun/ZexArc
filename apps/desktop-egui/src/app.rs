@@ -90,6 +90,16 @@ impl EditUiState {
     }
 }
 
+/// 单实例监听线程收到消息后用它唤醒 UI。`ZexApp::new` 创建时绑定。
+static FORWARD_CTX: std::sync::OnceLock<egui::Context> = std::sync::OnceLock::new();
+
+/// 唤醒 UI 线程，让 `forward_rx` 里的命令在窗口空闲时也能被处理。
+pub fn wake_forward_ui() {
+    if let Some(ctx) = FORWARD_CTX.get() {
+        ctx.request_repaint();
+    }
+}
+
 pub struct ZexApp {
     settings: Settings,
     listing: Option<ArchiveListing>,
@@ -143,6 +153,7 @@ impl ZexApp {
         initial: Option<ShellCommand>,
     ) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
+        let _ = FORWARD_CTX.set(cc.egui_ctx.clone());
         let settings = load_settings(&settings_path());
         apply_theme(&cc.egui_ctx, settings.theme);
         if settings.shell_context_menu {
