@@ -4,11 +4,16 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use zex_core::error::{ArchiveError, ErrorKind};
 use zex_core::path::ArcPath;
+use zex_core::progress::CancelToken;
 use zex_core::MtimeKind;
+use zex_formats::write::{create_writer, CompressionLevel, OutputFormat};
 
 /// 一个源根。
 #[derive(Debug, Clone)]
@@ -28,6 +33,38 @@ pub struct EntryPlan {
     pub mtime: Option<i64>,
     pub mtime_kind: MtimeKind,
     pub is_dir: bool,
+}
+
+/// 一次新建/追加请求。
+#[derive(Debug, Clone)]
+pub struct CreateRequest {
+    pub sources: Vec<PathBuf>,
+    pub output: PathBuf,
+    pub format: OutputFormat,
+    pub level: CompressionLevel,
+    /// `Some(归档路径)` 表示追加到该归档。
+    pub append_to: Option<PathBuf>,
+    /// 读取旧归档时沿用的编码提示。
+    pub encoding: Option<String>,
+    /// 新建时是否已确认覆盖。
+    pub overwrite: bool,
+}
+
+/// 写入进度。
+#[derive(Debug, Clone)]
+pub struct CreateProgress {
+    pub processed: u64,
+    pub total: u64,
+    pub current: String,
+}
+
+/// 写入结果。
+#[derive(Debug, Clone)]
+pub struct CreateReport {
+    pub output: PathBuf,
+    pub entries: usize,
+    pub bytes: u64,
+    pub skipped_symlinks: usize,
 }
 
 /// 创建/追加过程的错误。
@@ -217,4 +254,218 @@ fn mtime(metadata: &fs::Metadata) -> Option<i64> {
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .map(|duration| duration.as_secs() as i64)
+}
+
+/// 新建一个归档；追加在后续任务里接入。
+pub fn run_create(
+    request: &CreateRequest,
+    progress: &mut dyn FnMut(CreateProgress),
+    cancel: &CancelToken,
+) -> Result<CreateReport, CreateError> {
+    if request.sources.is_empty() {
+        return Err(CreateError::NoSources);
+    }
+    if request.append_to.is_some() {
+        return Err(CreateError::UnsupportedFormat(
+            "append is not implemented yet".to_owned(),
+        ));
+    }
+    if !format_matches(&request.output, request.format) {
+        return Err(CreateError::UnsupportedFormat(
+            request.output.display().to_string(),
+        ));
+    }
+    if !request.overwrite && request.output.exists() {
+        return Err(CreateError::OutputExists);
+    }
+
+    let (plans, skipped_symlinks) = plan_with_stats(
+        &source_roots(&request.sources),
+        std::slice::from_ref(&request.output),
+    )?;
+    let total = plans.iter().map(|plan| plan.size).sum::<u64>();
+    let temp = temp_path(&request.output)?;
+
+    let result = write_archive(
+        &temp,
+        request.format,
+        request.level,
+        &plans,
+        total,
+        progress,
+        cancel,
+    );
+    let result = match result {
+        Ok(()) => atomic_replace(&temp, &request.output),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    Ok(CreateReport {
+        output: request.output.clone(),
+        entries: plans.len(),
+        bytes: total,
+        skipped_symlinks,
+    })
+}
+
+fn format_matches(path: &Path, format: OutputFormat) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match format {
+        OutputFormat::Zip => name.ends_with(".zip"),
+        OutputFormat::TarGz => name.ends_with(".tar.gz"),
+        OutputFormat::SevenZ => name.ends_with(".7z"),
+    }
+}
+
+fn temp_path(output: &Path) -> Result<PathBuf, CreateError> {
+    let name = output
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| CreateError::Io("invalid output path".to_owned()))?;
+    Ok(output.with_file_name(format!("{name}.zexpart")))
+}
+
+fn write_archive(
+    temp: &Path,
+    format: OutputFormat,
+    level: CompressionLevel,
+    plans: &[EntryPlan],
+    total: u64,
+    progress: &mut dyn FnMut(CreateProgress),
+    cancel: &CancelToken,
+) -> Result<(), CreateError> {
+    let mut writer = create_writer(temp, format, level).map_err(|error| map_archive(error, cancel))?;
+    let mut processed = 0u64;
+    let mut last_emit = Instant::now();
+    let mut last_bytes = 0u64;
+
+    for plan in plans {
+        if cancel.is_cancelled() {
+            return Err(CreateError::Cancelled);
+        }
+        let mtime = plan.mtime.map(|seconds| (seconds, plan.mtime_kind));
+        if plan.is_dir {
+            writer
+                .add_dir(&plan.archive_path, mtime)
+                .map_err(|error| map_archive(error, cancel))?;
+            continue;
+        }
+
+        let source = plan
+            .source
+            .as_ref()
+            .ok_or_else(|| CreateError::Io("entry has no source".to_owned()))?;
+        progress(CreateProgress {
+            processed,
+            total,
+            current: plan.archive_path.clone(),
+        });
+        let file = File::open(source).map_err(|_| CreateError::SourceMissing(source.clone()))?;
+        let mut reader = ProgressReader {
+            file,
+            entry: plan,
+            processed: &mut processed,
+            total,
+            progress: &mut *progress,
+            last_emit: &mut last_emit,
+            last_bytes: &mut last_bytes,
+            cancel,
+        };
+        writer
+            .add_file(&plan.archive_path, mtime, plan.size, &mut reader)
+            .map_err(|error| map_archive(error, cancel))?;
+    }
+
+    writer
+        .finish()
+        .map_err(|error| map_archive(error, cancel))?;
+    progress(CreateProgress {
+        processed: total,
+        total,
+        current: String::new(),
+    });
+    Ok(())
+}
+
+struct ProgressReader<'a> {
+    file: File,
+    entry: &'a EntryPlan,
+    processed: &'a mut u64,
+    total: u64,
+    progress: &'a mut dyn FnMut(CreateProgress),
+    last_emit: &'a mut Instant,
+    last_bytes: &'a mut u64,
+    cancel: &'a CancelToken,
+}
+
+impl Read for ProgressReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            // 不能用 Interrupted：`io::copy` 会把它当作可重试错误无限重试。
+            return Err(std::io::Error::other("cancelled"));
+        }
+        let read = self.file.read(buf)?;
+        if read > 0 {
+            *self.processed += read as u64;
+            let due = self.last_emit.elapsed() >= Duration::from_millis(100)
+                || *self.processed - *self.last_bytes >= 1024 * 1024;
+            if due {
+                (self.progress)(CreateProgress {
+                    processed: *self.processed,
+                    total: self.total,
+                    current: self.entry.archive_path.clone(),
+                });
+                *self.last_emit = Instant::now();
+                *self.last_bytes = *self.processed;
+            }
+        }
+        Ok(read)
+    }
+}
+
+fn map_archive(error: ArchiveError, cancel: &CancelToken) -> CreateError {
+    if cancel.is_cancelled() || error.kind == ErrorKind::Cancelled {
+        return CreateError::Cancelled;
+    }
+    match error.kind {
+        ErrorKind::Unsupported => CreateError::UnsupportedFormat(error.detail),
+        ErrorKind::LimitExceeded => CreateError::LimitExceeded(error.detail),
+        _ => CreateError::Io(error.detail),
+    }
+}
+
+#[cfg(windows)]
+fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let temp: Vec<u16> = temp.as_os_str().encode_wide().chain([0]).collect();
+    let target: Vec<u16> = target.as_os_str().encode_wide().chain([0]).collect();
+    let result = unsafe {
+        MoveFileExW(
+            temp.as_ptr(),
+            target.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result != 0 {
+        Ok(())
+    } else {
+        Err(CreateError::Io(std::io::Error::last_os_error().to_string()))
+    }
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
+    fs::rename(temp, target).map_err(|error| CreateError::Io(error.to_string()))
 }
