@@ -216,7 +216,11 @@ pub fn error_text(language: LanguageSetting, error: &CreateError) -> String {
 }
 
 /// 画出对话框。
-pub fn show_compress_dialog(ctx: &egui::Context, state: &mut CompressState) -> CompressOutcome {
+pub fn show_compress_dialog(
+    ctx: &egui::Context,
+    state: &mut CompressState,
+    task: bool,
+) -> CompressOutcome {
     let p = palette(ctx);
     let language = state.language;
     let title = if state.append_to.is_some() {
@@ -226,7 +230,7 @@ pub fn show_compress_dialog(ctx: &egui::Context, state: &mut CompressState) -> C
     };
     let mut outcome = CompressOutcome::None;
 
-    egui::Window::new(title)
+    let window = egui::Window::new(title)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -392,6 +396,12 @@ pub fn show_compress_dialog(ctx: &egui::Context, state: &mut CompressState) -> C
                 }
             });
         });
+
+    if task {
+        if let Some(window) = &window {
+            crate::ui::fit_task_window(ctx, window.response.rect.size());
+        }
+    }
 
     outcome
 }

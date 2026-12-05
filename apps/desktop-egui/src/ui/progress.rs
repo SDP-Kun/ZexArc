@@ -179,6 +179,7 @@ pub fn show_progress(
     ctx: &egui::Context,
     state: &mut ExtractUiState,
     language: LanguageSetting,
+    task: bool,
 ) -> ProgressAction {
     if !state.running && !state.done && state.error.is_none() {
         return ProgressAction::None;
@@ -275,6 +276,11 @@ pub fn show_progress(
         });
 
     // 先拿到本帧的 hover 状态，再扣倒计时；悬停当帧就会暂停。
+    if task {
+        if let Some(window) = &window {
+            crate::ui::fit_task_window(ctx, window.response.rect.size());
+        }
+    }
     if let Some(window) = window {
         state.hovered = window.response.hovered();
     }
@@ -361,13 +367,14 @@ pub fn show_create_progress(
     ctx: &egui::Context,
     state: &CreateUiState,
     language: LanguageSetting,
+    task: bool,
 ) -> CreateProgressAction {
     if !state.running && !state.done && state.error.is_none() {
         return CreateProgressAction::None;
     }
 
     let mut action = CreateProgressAction::None;
-    egui::Window::new(t(language, Key::TaskCreateTitle))
+    let window = egui::Window::new(t(language, Key::TaskCreateTitle))
         .fixed_size(egui::vec2(420.0, 260.0))
         .collapsible(false)
         .resizable(false)
@@ -442,6 +449,12 @@ pub fn show_create_progress(
                 action = CreateProgressAction::Dismiss;
             }
         });
+
+    if task {
+        if let Some(window) = &window {
+            crate::ui::fit_task_window(ctx, window.response.rect.size());
+        }
+    }
 
     action
 }

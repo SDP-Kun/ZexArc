@@ -149,7 +149,6 @@ pub struct ZexApp {
     allow_close: bool,
     startup_ask: bool,
     task_mode: bool,
-    task_centered: bool,
     dark: bool,
 }
 
@@ -246,7 +245,6 @@ impl ZexApp {
             allow_close: false,
             startup_ask,
             task_mode,
-            task_centered: false,
             dark,
         }
     }
@@ -1252,7 +1250,12 @@ impl ZexApp {
             }
         }
 
-        match show_progress(ctx, &mut self.extract, self.settings.language) {
+        match show_progress(
+            ctx,
+            &mut self.extract,
+            self.settings.language,
+            self.task_mode,
+        ) {
             ProgressAction::Cancel => {
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
@@ -1295,7 +1298,7 @@ impl ZexApp {
             ProgressAction::None => {}
         }
 
-        match show_create_progress(ctx, &self.create, self.settings.language) {
+        match show_create_progress(ctx, &self.create, self.settings.language, self.task_mode) {
             CreateProgressAction::Cancel => {
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
@@ -1333,7 +1336,7 @@ impl ZexApp {
         }
 
         if let Some(mut state) = self.compress.take() {
-            match show_compress_dialog(ctx, &mut state) {
+            match show_compress_dialog(ctx, &mut state, self.task_mode) {
                 CompressOutcome::None => self.compress = Some(state),
                 CompressOutcome::Cancel => {
                     if self.task_mode {
@@ -1574,21 +1577,8 @@ impl ZexApp {
             return;
         }
 
-        // 外壳/双击发起的解压、压缩任务只显示任务窗，不画主列表。
+        // 外壳/双击发起的解压、压缩任务只显示对话框本身，不画主列表或背景。
         if self.task_mode {
-            if !self.task_centered {
-                if let Some(monitor) = ui.ctx().input(|input| input.viewport().monitor_size) {
-                    let size = ui.ctx().viewport_rect().size();
-                    let position = ((monitor - size) / 2.0).max(egui::Vec2::ZERO);
-                    ui.ctx()
-                        .send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
-                            position.x, position.y,
-                        )));
-                    self.task_centered = true;
-                    ui.ctx().request_repaint();
-                }
-            }
-            ui.painter().rect_filled(ui.max_rect(), 0.0, p.panel);
             self.start_next_shell();
             self.show_overlays(ui.ctx());
             self.start_next_drop_extract();

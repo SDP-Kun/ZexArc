@@ -10,6 +10,22 @@ pub mod settings;
 pub mod status_bar;
 pub mod tree;
 
+/// 任务窗只显示对话框本身：按对话框尺寸调整窗口并居中，不留背景。
+pub(crate) fn fit_task_window(ctx: &egui::Context, size: egui::Vec2) {
+    let current = ctx.viewport_rect().size();
+    if (size - current).length() <= 2.0 {
+        return;
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    if let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) {
+        let position = ((monitor - size) / 2.0).max(egui::Vec2::ZERO);
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+            position.x, position.y,
+        )));
+    }
+    ctx.request_repaint();
+}
+
 /// 把字节数格式化成紧凑的展示文本。
 pub fn format_bytes(bytes: Option<u64>) -> String {
     let Some(bytes) = bytes else {
