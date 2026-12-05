@@ -1,0 +1,86 @@
+name: release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Windows x64
+    runs-on: windows-latest
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
+        run: cargo build --release -p zex-arch-egui -p zex-shell-win
+
+      - name: Package green build
+        shell: pwsh
+        run: ./scripts/package-green.ps1
+
+      - name: Upload unsigned binaries
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: zexarch-unsigned
+          path: |
+            target/release/zex-arch-egui.exe
+            target/release/zex_shell_win.dll
+
+      # SignPath 审核通过后配置下面的 secrets / variables；缺失时跳过签名，
+      # 仍产出未签名构建，方便本地测试。
+      - name: Sign with SignPath
+        if: env.SIGNPATH_API_TOKEN != ''
+        uses: SignPath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Replace binaries and repackage
+        if: env.SIGNPATH_API_TOKEN != ''
+        shell: pwsh
+        run: |
+          Copy-Item signed/zex-arch-egui.exe target/release/zex-arch-egui.exe -Force
+          Copy-Item signed/zex_shell_win.dll target/release/zex_shell_win.dll -Force
+          ./scripts/package-green.ps1
+
+      # MSIX 的 Publisher 必须与最终证书 subject 一致；SignPath 证书是
+      # SignPath Foundation。MSIX 本身的签名请求需要在 SignPath 控制台
+      # 单独配置 artifact configuration。
+      - name: Build MSIX
+        continue-on-error: true
+        shell: pwsh
+        env:
+          SIGNPATH_PUBLISHER: ${{ vars.SIGNPATH_CERT_SUBJECT }}
+        run: |
+          $publisher = if ($env:SIGNPATH_PUBLISHER) { $env:SIGNPATH_PUBLISHER } else { 'CN=ZexArch' }
+          ./scripts/package-msix.ps1 -Publisher $publisher
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: zexarch-release
+          path: |
+            target/green/ZexArch-0.1.0-win-x64.zip
+            target/green/ZexArch.Shell.msix
+            target/green/ZexArch-0.1.0-win-x64/ZexArch.exe
+            target/green/ZexArch-0.1.0-win-x64/zex-shell-win-0.1.0.dll
+          if-no-files-found: warn

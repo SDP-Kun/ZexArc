@@ -28,6 +28,10 @@ Variables：
 - `SIGNPATH_PROJECT_SLUG`
 - `SIGNPATH_POLICY_SLUG`
 - `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`
+- `SIGNPATH_CERT_SUBJECT`（可选，例如 `CN=SignPath Foundation`；用于对齐 MSIX Publisher）
+
+工作流：[`.github/workflows/release.yml`](../.github/workflows/release.yml)。缺少
+`SIGNPATH_API_TOKEN` 时会跳过签名，仍产出未签名构建。
 
 ## 工作流片段
 

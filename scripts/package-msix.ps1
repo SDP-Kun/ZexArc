@@ -48,9 +48,34 @@ New-Item -ItemType Directory -Force -Path $assets | Out-Null
 
 # Generate the PNG ladder from the existing icon source.
 cargo run -q -p zex-icon-gen -- (Join-Path $root 'assets\icon\parcel.svg') $assets
-Copy-Item (Join-Path $assets '48x48.png') (Join-Path $stage 'Assets\storelogo.png')
-Copy-Item (Join-Path $assets '128x128.png') (Join-Path $stage 'Assets\Square150x150Logo.png')
-Copy-Item (Join-Path $assets '48x48.png') (Join-Path $stage 'Assets\Square44x44Logo.png')
+
+Add-Type -AssemblyName System.Drawing
+function Resize-Png([string]$source, [string]$destination, [int]$size) {
+    $image = [System.Drawing.Image]::FromFile($source)
+    try {
+        $bitmap = New-Object System.Drawing.Bitmap $size, $size
+        try {
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            try {
+                $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+                $graphics.PixelOffsetMode = [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+                $graphics.DrawImage($image, 0, 0, $size, $size)
+            } finally {
+                $graphics.Dispose()
+            }
+            $bitmap.Save($destination, [System.Drawing.Imaging.ImageFormat]::Png)
+        } finally {
+            $bitmap.Dispose()
+        }
+    } finally {
+        $image.Dispose()
+    }
+}
+
+$master = Join-Path $assets '256x256.png'
+Resize-Png $master (Join-Path $stage 'Assets\storelogo.png') 50
+Resize-Png $master (Join-Path $stage 'Assets\Square150x150Logo.png') 150
+Resize-Png $master (Join-Path $stage 'Assets\Square44x44Logo.png') 44
 
 $manifest = Get-Content (Join-Path $root 'packaging\msix\AppxManifest.xml') -Raw
 $manifest = $manifest.Replace('Publisher="CN=ZexArch"', "Publisher=`"$Publisher`"")
