@@ -19,9 +19,10 @@ if (-not (Test-Path $ExternalLocation)) {
 }
 
 Add-AppxPackage -Path $MsixPath -ExternalLocation $ExternalLocation
-& (Join-Path $ExternalLocation 'ZexArch.exe') --register-shell
-if ($LASTEXITCODE -ne 0) {
-    throw "ZexArch --register-shell failed with $LASTEXITCODE"
+$process = Start-Process -FilePath (Join-Path $ExternalLocation 'ZexArch.exe') `
+    -ArgumentList '--register-shell' -Wait -PassThru
+if ($process.ExitCode -ne 0) {
+    throw "ZexArch --register-shell failed with $($process.ExitCode)"
 }
 "Installed: $MsixPath"
 "External:  $ExternalLocation"

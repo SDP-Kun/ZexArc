@@ -1,5 +1,7 @@
 //! ZexArch —— egui 桌面壳。
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod drag_out;
 mod fonts;
@@ -92,12 +94,16 @@ fn main() -> eframe::Result {
         }
     };
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ZexArch")
+        .with_inner_size([1000.0, 640.0])
+        .with_min_inner_size([860.0, 520.0])
+        .with_decorations(false);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("ZexArch")
-            .with_inner_size([1000.0, 640.0])
-            .with_min_inner_size([860.0, 520.0])
-            .with_decorations(false),
+        viewport,
         ..Default::default()
     };
 
@@ -107,6 +113,24 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(app::ZexApp::new(cc, forward_rx, initial)))),
     )
+}
+
+/// 窗口/任务栏图标：读取构建时嵌入的 256px PNG。
+fn window_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../assets/icon/256x256.png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes[..]))
+        .read_info()
+        .ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    Some(egui::IconData {
+        rgba: buffer[..info.buffer_size()].to_vec(),
+        width: info.width,
+        height: info.height,
+    })
 }
 
 fn register_shell() -> eframe::Result {
