@@ -21,7 +21,7 @@ zstd = "=0.14.5"
 # 0.27 修复了头部声明导致的超大分配 / 越界 panic（RUSTSEC），并提供归档头与
 # 解码器字典的内存上限。`aes256` 必须留在生产特性中：否则头加密（`-mhe`）
 # 归档会以「不支持压缩方法」失败，而不是返回 `PasswordRequired`。
-sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate"] }
+sevenz-rust2 = { version = "0.27.0", default-features = false, features = ["aes256", "bzip2", "ppmd", "deflate", "compress"] }
 # UnRAR 引擎的 Rust 移植，只读；默认的 aws-lc 加密后端需要 C 工具链，
 # 改用纯 Rust 后端。密码读取已支持（P1.2）：成员加密与头加密（-hp）
 # 都可解密；写入仍不可用（引擎与许可都不允许）。

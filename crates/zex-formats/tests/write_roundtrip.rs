@@ -51,3 +51,25 @@ fn tar_gz_roundtrip_preserves_names_and_bytes() {
         .unwrap();
     assert_eq!(buf, b"hello");
 }
+
+#[test]
+fn sevenz_roundtrip_preserves_names_and_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("sample.7z");
+
+    let mut writer = create_writer(&out, OutputFormat::SevenZ, CompressionLevel::Normal).unwrap();
+    writer.add_dir("folder/", None).unwrap();
+    writer
+        .add_file("folder/hello.txt", None, 5, &mut &b"hello"[..])
+        .unwrap();
+    writer.finish().unwrap();
+
+    let mut reader = zex_formats::sevenz_fmt::SevenZReader::open(&out).unwrap();
+    let entries = reader.entries().unwrap();
+    assert!(entries.iter().any(|e| e.path.as_str() == "folder/hello.txt"));
+    let mut buf = Vec::new();
+    reader
+        .read_entry(&ArcPath::parse("folder/hello.txt").unwrap(), &mut buf)
+        .unwrap();
+    assert_eq!(buf, b"hello");
+}

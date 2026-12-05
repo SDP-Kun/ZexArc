@@ -6,9 +6,10 @@
 use std::io::Read;
 use std::path::Path;
 
-use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::error::ArchiveError;
 use zex_core::MtimeKind;
 
+mod sevenz_write;
 mod tar_gz_write;
 mod zip_write;
 
@@ -67,9 +68,6 @@ pub fn create_writer(
     match format {
         OutputFormat::Zip => Ok(Box::new(zip_write::ZipSink::new(output, level)?)),
         OutputFormat::TarGz => Ok(Box::new(tar_gz_write::TarGzSink::new(output, level)?)),
-        OutputFormat::SevenZ => Err(ArchiveError::new(
-            ErrorKind::Unsupported,
-            "archive writing is not implemented for this format yet",
-        )),
+        OutputFormat::SevenZ => Ok(Box::new(sevenz_write::SevenZSink::new(output, level)?)),
     }
 }
