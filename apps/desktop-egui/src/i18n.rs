@@ -109,6 +109,10 @@ pub enum Key {
     DisableAllIntegration,
     ShellDefaultWarning,
     StillDisable,
+    DropExtractHere,
+    DropExtractHint,
+    DragTooLarge,
+    DragExtractFailed,
 }
 
 /// 取文案。
@@ -225,6 +229,10 @@ fn zh(key: Key) -> &'static str {
         Key::DisableAllIntegration => "取消全部集成",
         Key::ShellDefaultWarning => "方寸当前是部分压缩格式的默认应用。取消文件关联后，Windows 会要求重新选择默认应用。仍要关闭吗？",
         Key::StillDisable => "仍然关闭",
+        Key::DropExtractHere => "解压到当前文件夹",
+        Key::DropExtractHint => "把条目拖到这里，解压到归档所在文件夹。",
+        Key::DragTooLarge => "拖出内容超过 2 GB，请改用「解压到…」。",
+        Key::DragExtractFailed => "拖出解压失败：",
     }
 }
 
@@ -334,6 +342,10 @@ fn en(key: Key) -> &'static str {
         Key::DisableAllIntegration => "Disable all integration",
         Key::ShellDefaultWarning => "ZexArch is currently the default app for some archive formats. Removing file associations will make Windows ask you to choose a default app again. Disable anyway?",
         Key::StillDisable => "Disable anyway",
+        Key::DropExtractHere => "Extract here",
+        Key::DropExtractHint => "Drag an entry here to extract it next to the archive.",
+        Key::DragTooLarge => "The dragged selection is larger than 2 GB; use Extract to… instead.",
+        Key::DragExtractFailed => "Drag-out extraction failed: ",
     }
 }
 

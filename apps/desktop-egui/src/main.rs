@@ -1,6 +1,7 @@
 //! ZexArch —— egui 桌面壳。
 
 mod app;
+mod drag_out;
 mod fonts;
 mod i18n;
 mod jobs;
@@ -12,8 +13,9 @@ use std::path::PathBuf;
 use zex_app::ShellCommand;
 
 fn main() -> eframe::Result {
-    // 启动时清理 7 天前的打开/创建缓存。
+    // 启动时清理 7 天前的打开/创建/拖出缓存。
     zex_app::cleanup_open_cache(std::time::Duration::from_secs(7 * 24 * 60 * 60));
+    drag_out::cleanup_drag_cache(std::time::Duration::from_secs(7 * 24 * 60 * 60));
 
     let args: Vec<String> = std::env::args().skip(1).collect();
 

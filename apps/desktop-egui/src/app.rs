@@ -12,6 +12,7 @@ use zex_app::{
 use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
 
+use crate::drag_out::{start_system_drag, system_drag_allowed, DragRequest};
 use crate::fonts::install_cjk_fonts;
 use crate::i18n::{t, Key};
 use crate::jobs::{
@@ -83,6 +84,10 @@ pub struct ZexApp {
     entry_open: Option<OpenExecutablePrompt>,
     entry_password: Option<EntryPasswordPrompt>,
     context_menu: Option<ContextMenuState>,
+    /// 正在从文件表拖动的条目（归档内路径）。
+    dragging_entry: Option<String>,
+    /// 应用内投放后排队的逐条解压请求。
+    drop_queue: VecDeque<zex_app::ExtractRequest>,
     extract_open_folder: bool,
     encoding_hint: Option<String>,
     compress: Option<CompressState>,
@@ -149,6 +154,8 @@ impl ZexApp {
             entry_open: None,
             entry_password: None,
             context_menu: None,
+            dragging_entry: None,
+            drop_queue: VecDeque::new(),
             extract_open_folder: false,
             encoding_hint: None,
             compress: None,
@@ -282,6 +289,7 @@ impl ZexApp {
                     let archive = request.archive.clone();
                     self.extract.apply_error(kind.clone());
                     self.cancel = None;
+                    self.drop_queue.clear();
                     if password_error {
                         self.shell_keep_open = true;
                         self.password = Some(PasswordPrompt {
@@ -307,6 +315,7 @@ impl ZexApp {
                     self.extract = ExtractUiState::default();
                     self.cancel = None;
                     self.shell_queue.clear();
+                    self.drop_queue.clear();
                 }
                 Event::CreateProgress(progress) => {
                     self.create.apply_progress(progress);
@@ -471,6 +480,88 @@ impl ZexApp {
             open_folder_after,
             cancel,
         });
+    }
+
+    /// 应用内投放：把每个条目排成独立的单条目解压请求，解压到归档所在目录。
+    fn start_drop_extract(&mut self, entries: Vec<String>) {
+        let Some(listing) = self.listing.as_ref() else {
+            return;
+        };
+        let archive = listing.path.clone();
+        let dest = drop_target_dir(&archive);
+        let encoding = self.encoding_hint.clone();
+        for entry in entries {
+            let selection = entry_selection(&listing.entries, &entry);
+            self.drop_queue.push_back(zex_app::ExtractRequest {
+                archive: archive.clone(),
+                dest: dest.clone(),
+                conflict: ConflictPolicy::Rename,
+                entries: Some(vec![selection]),
+                password: None,
+                encoding: encoding.clone(),
+            });
+        }
+        self.start_next_drop_extract();
+    }
+
+    fn start_next_drop_extract(&mut self) {
+        if self.cancel.is_some() || self.password.is_some() || self.drop_queue.is_empty() {
+            return;
+        }
+        let Some(request) = self.drop_queue.pop_front() else {
+            return;
+        };
+        self.send_extract(request, false);
+    }
+
+    /// 条目拖到窗口外时启动 Windows 系统拖放；DoDragDrop 会阻塞 UI 线程。
+    fn maybe_start_system_drag(&mut self, ctx: &egui::Context) {
+        let Some(entry) = self.dragging_entry.clone() else {
+            return;
+        };
+        if !egui::DragAndDrop::has_payload_of_type::<String>(ctx) {
+            self.dragging_entry = None;
+            return;
+        }
+        let (down, pointer) =
+            ctx.input(|input| (input.pointer.primary_down(), input.pointer.hover_pos()));
+        if !down {
+            self.dragging_entry = None;
+            return;
+        }
+        let outside = pointer.is_none_or(|position| !ctx.viewport_rect().contains(position));
+        if !outside {
+            return;
+        }
+        self.begin_system_drag(&entry, ctx);
+    }
+
+    fn begin_system_drag(&mut self, entry: &str, ctx: &egui::Context) {
+        self.dragging_entry = None;
+        let Some(listing) = self.listing.as_ref() else {
+            return;
+        };
+        let total_bytes = entry_total_bytes(&listing.entries, entry);
+        if !system_drag_allowed(total_bytes) {
+            self.error = Some(t(self.settings.language, Key::DragTooLarge).to_owned());
+            return;
+        }
+        let request = DragRequest {
+            archive: listing.path.clone(),
+            entries: vec![entry_selection(&listing.entries, entry)],
+            encoding: self.encoding_hint.clone(),
+            total_bytes,
+        };
+        let result = start_system_drag(request);
+        egui::DragAndDrop::clear_payload(ctx);
+        ctx.stop_dragging();
+        ctx.request_repaint();
+        if let Err(message) = result {
+            self.error = Some(format!(
+                "{}{message}",
+                t(self.settings.language, Key::DragExtractFailed)
+            ));
+        }
     }
 
     fn start_shell_extract(&mut self, paths: Vec<PathBuf>, to_folder: bool) {
@@ -882,6 +973,7 @@ impl ZexApp {
                 }
                 PasswordAction::Cancel => {
                     self.shell_queue.clear();
+                    self.drop_queue.clear();
                 }
                 PasswordAction::None => {
                     self.password = Some(prompt);
@@ -1024,6 +1116,7 @@ impl ZexApp {
         }
 
         self.start_next_shell();
+        self.start_next_drop_extract();
         if self.close_after_shell {
             self.close_after_shell = false;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1092,6 +1185,9 @@ impl ZexApp {
                         self.open_request = Some(request.clone());
                         let _ = self.command_tx.send(Command::OpenPath(request));
                     }
+                }
+                if let Some(entries) = status_outcome.drop_entries {
+                    self.start_drop_extract(entries);
                 }
             });
 
@@ -1222,6 +1318,10 @@ impl ZexApp {
                             Some(TableActivation::Open(path)) => {
                                 self.handle_entry_activation(path);
                             }
+                            Some(TableActivation::DragStarted(path)) => {
+                                self.selected = Some(path.clone());
+                                self.dragging_entry = Some(path);
+                            }
                             Some(TableActivation::ContextMenu { path }) => {
                                 let position = ui
                                     .ctx()
@@ -1283,6 +1383,7 @@ impl ZexApp {
 
         let ctx = ui.ctx().clone();
         self.show_overlays(&ctx);
+        self.maybe_start_system_drag(&ctx);
     }
 }
 
@@ -1442,7 +1543,109 @@ fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {
     }
 }
 
+/// 应用内投放的目标目录：归档所在文件夹；没有父目录时用当前目录。
+fn drop_target_dir(archive: &Path) -> PathBuf {
+    archive
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// 条目是否是目录；目录条目可能没有显式记录，需要从更深路径推断。
+fn entry_is_dir(entries: &[zex_core::Entry], path: &str) -> bool {
+    entries
+        .iter()
+        .any(|entry| entry.is_dir && entry.path.as_str() == path)
+        || entries
+            .iter()
+            .any(|entry| under_dir(entry.path.as_str(), path))
+}
+
+/// 解压选择使用结尾 `/` 表示目录。
+fn entry_selection(entries: &[zex_core::Entry], path: &str) -> String {
+    if entry_is_dir(entries, path) {
+        format!("{path}/")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// 拖出条目的未压缩总大小；目录会汇总其下所有文件。
+fn entry_total_bytes(entries: &[zex_core::Entry], path: &str) -> u64 {
+    if entry_is_dir(entries, path) {
+        entries
+            .iter()
+            .filter(|entry| {
+                !entry.is_dir
+                    && (entry.path.as_str() == path || under_dir(entry.path.as_str(), path))
+            })
+            .filter_map(|entry| entry.size)
+            .fold(0u64, u64::saturating_add)
+    } else {
+        entries
+            .iter()
+            .find(|entry| entry.path.as_str() == path)
+            .and_then(|entry| entry.size)
+            .unwrap_or(0)
+    }
+}
+
+/// `path` 是否严格位于目录 `dir` 下。
+fn under_dir(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// 默认只展开压缩包根节点。
 fn first_level_dirs(_listing: &ArchiveListing) -> HashSet<String> {
     HashSet::from([String::new()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use zex_core::{ArcPath, Entry, MtimeKind};
+
+    fn entry(path: &str, is_dir: bool, size: Option<u64>) -> Entry {
+        Entry {
+            path: ArcPath::parse(path).unwrap(),
+            size,
+            compressed: None,
+            mtime: None,
+            mtime_kind: MtimeKind::Unix,
+            is_dir,
+            encrypted: false,
+        }
+    }
+
+    #[test]
+    fn drop_target_is_the_archive_parent() {
+        let archive = PathBuf::from("nested").join("a.zip");
+        assert_eq!(drop_target_dir(&archive), PathBuf::from("nested"));
+        assert_eq!(drop_target_dir(Path::new("a.zip")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn directory_selection_uses_a_trailing_slash() {
+        let entries = vec![
+            entry("docs/a.txt", false, Some(4)),
+            entry("docs/nested/b.txt", false, Some(6)),
+            entry("readme.txt", false, Some(1)),
+        ];
+        assert_eq!(entry_selection(&entries, "docs"), "docs/");
+        assert_eq!(entry_selection(&entries, "readme.txt"), "readme.txt");
+    }
+
+    #[test]
+    fn directory_total_includes_only_its_own_files() {
+        let entries = vec![
+            entry("docs/a.txt", false, Some(4)),
+            entry("docs/nested/b.txt", false, Some(6)),
+            entry("docs-note.txt", false, Some(50)),
+            entry("readme.txt", false, Some(1)),
+        ];
+        assert_eq!(entry_total_bytes(&entries, "docs"), 10);
+        assert_eq!(entry_total_bytes(&entries, "readme.txt"), 1);
+    }
 }
