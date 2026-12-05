@@ -7,4 +7,5 @@ pub mod compressed_fmt;
 pub mod rar_fmt;
 pub mod sevenz_fmt;
 pub mod tar_fmt;
+pub mod write;
 pub mod zip_fmt;

@@ -9,7 +9,7 @@ license.workspace = true
 zex-core.workspace = true
 zip.workspace = true
 tar.workspace = true
-time.workspace = true
+time = { workspace = true, features = ["local-offset"] }
 flate2 = "1"
 bzip2 = "0.6"
 # 精确锁定成熟 C 后端（liblzma / 官方 zstd），避免 RC 或实验性纯 Rust
