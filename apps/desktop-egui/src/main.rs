@@ -79,6 +79,15 @@ fn main() -> eframe::Result {
             .map(|path| ShellCommand::Activate(PathBuf::from(path)))
     };
 
+    // 「什么都不做」要在创建窗口前就退出，不能留下一个空主窗口。
+    if let Some(ShellCommand::Activate(path)) = &initial {
+        let settings = zex_app::load_settings(&zex_app::settings_path());
+        let decision = zex_app::resolve_double_click(&settings.double_click, path, None);
+        if decision.action == zex_app::DoubleClickAction::None {
+            return Ok(());
+        }
+    }
+
     let (forward_tx, forward_rx) = std::sync::mpsc::channel();
     let instance = if new_window {
         // 由已有实例派生出的新窗口不参与单实例。

@@ -29,7 +29,7 @@ use crate::ui::compress_dialog::{
 use crate::ui::context_menu::show_context_menu;
 use crate::ui::dialogs::{
     show_ask_prompt, show_delete_confirm, show_entry_password, show_open_executable,
-    show_open_password, show_password_prompt, show_rename_prompt, AskAction, AskPrompt,
+    show_open_password, show_password_prompt, show_rename_prompt, AskAction, AskChoice, AskPrompt,
     DeleteAction, EntryPasswordAction, EntryPasswordPrompt, OpenExecutableAction,
     OpenExecutablePrompt, OpenPasswordAction, OpenPasswordPrompt, PasswordAction, PasswordPrompt,
     RenameAction, RenamePrompt,
@@ -54,11 +54,12 @@ enum View {
 /// 「先询问」确认所需的上下文。
 struct AskState {
     path: PathBuf,
-    dest: PathBuf,
+    here_dest: PathBuf,
+    folder_dest: PathBuf,
     conflict: ConflictSetting,
     encoding: EncodingSetting,
     open_folder_after: bool,
-    show_options: bool,
+    choice: Option<AskChoice>,
 }
 
 /// 右键菜单状态：条目路径与屏幕坐标。
@@ -508,16 +509,21 @@ impl ZexApp {
                 }
             }
             DoubleClickAction::Ask => {
-                if let Some(dest) = decision.dest {
-                    self.ask = Some(AskState {
-                        path: PathBuf::from(path),
-                        dest,
-                        conflict: decision.conflict,
-                        encoding: decision.encoding,
-                        open_folder_after: decision.open_folder_after,
-                        show_options: false,
-                    });
-                }
+                let archive_path = PathBuf::from(path);
+                let here_dest = archive_path
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                let folder_dest = here_dest.join(archive_stem(&archive_path));
+                self.ask = Some(AskState {
+                    path: archive_path,
+                    here_dest,
+                    folder_dest,
+                    conflict: decision.conflict,
+                    encoding: decision.encoding,
+                    open_folder_after: decision.open_folder_after,
+                    choice: None,
+                });
             }
             DoubleClickAction::None => {}
         }
@@ -1398,17 +1404,22 @@ impl ZexApp {
         if let Some(mut ask) = self.ask.take() {
             let mut prompt = AskPrompt {
                 archive: ask.path.display().to_string(),
-                dest: ask.dest.display().to_string(),
+                here_dest: ask.here_dest.display().to_string(),
+                folder_dest: ask.folder_dest.display().to_string(),
                 conflict: ask.conflict,
                 encoding: ask.encoding,
                 open_folder_after: ask.open_folder_after,
-                show_options: ask.show_options,
+                choice: ask.choice,
             };
             match show_ask_prompt(ctx, &mut prompt) {
                 AskAction::Confirm(confirmation) => {
+                    let dest = match confirmation.choice {
+                        AskChoice::ExtractHere => ask.here_dest,
+                        AskChoice::ExtractToFolder => ask.folder_dest,
+                    };
                     self.start_extract_with(
                         ask.path,
-                        ask.dest,
+                        dest,
                         confirmation.conflict,
                         confirmation.encoding,
                         confirmation.open_folder_after,
@@ -1428,7 +1439,7 @@ impl ZexApp {
                     ask.conflict = prompt.conflict;
                     ask.encoding = prompt.encoding;
                     ask.open_folder_after = prompt.open_folder_after;
-                    ask.show_options = prompt.show_options;
+                    ask.choice = prompt.choice;
                     self.ask = Some(ask);
                 }
             }

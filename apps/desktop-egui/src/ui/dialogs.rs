@@ -19,19 +19,28 @@ pub enum PasswordAction {
     Submit(String),
 }
 
+/// 「先询问」时用户选择的处理方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskChoice {
+    ExtractHere,
+    ExtractToFolder,
+}
+
 /// 「先询问」双击动作的确认状态。
 pub struct AskPrompt {
     pub archive: String,
-    pub dest: String,
+    pub here_dest: String,
+    pub folder_dest: String,
     pub conflict: ConflictSetting,
     pub encoding: EncodingSetting,
     pub open_folder_after: bool,
-    /// `false` 时只问「进入列表还是解压」；点「解压…」后才显示解压参数。
-    pub show_options: bool,
+    /// `None` 时显示处理方式选择；选定解压方式后才显示参数。
+    pub choice: Option<AskChoice>,
 }
 
 /// 「先询问」确认后的参数。
 pub struct AskConfirmation {
+    pub choice: AskChoice,
     pub conflict: ConflictSetting,
     pub encoding: EncodingSetting,
     pub open_folder_after: bool,
@@ -45,7 +54,7 @@ pub enum AskAction {
     Confirm(AskConfirmation),
 }
 
-/// 画出「先询问」窗口：第一步只问进入列表还是解压，第二步才显示解压参数。
+/// 画出「先询问」窗口：先选处理方式，再显示所选解压方式的参数。
 pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction {
     let mut action = AskAction::None;
 
@@ -57,24 +66,43 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
             ui.set_min_width(400.0);
             ui.label(&prompt.archive);
 
-            if !prompt.show_options {
-                ui.label("进入列表只浏览内容；解压会按下面的设置执行。");
+            if prompt.choice.is_none() {
+                ui.label("选择处理方式；取消即什么都不做，不会打开方寸。");
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button("取消").clicked() {
-                        action = AskAction::Cancel;
-                    }
-                    if ui.button("进入列表").clicked() {
-                        action = AskAction::OpenList;
-                    }
-                    if ui.button("解压…").clicked() {
-                        prompt.show_options = true;
-                    }
-                });
+                if ui
+                    .add_sized([400.0, 30.0], egui::Button::new("打开列表"))
+                    .clicked()
+                {
+                    action = AskAction::OpenList;
+                }
+                if ui
+                    .add_sized([400.0, 30.0], egui::Button::new("解压到当前文件夹"))
+                    .clicked()
+                {
+                    prompt.choice = Some(AskChoice::ExtractHere);
+                }
+                if ui
+                    .add_sized([400.0, 30.0], egui::Button::new("解压到独立文件夹"))
+                    .clicked()
+                {
+                    prompt.choice = Some(AskChoice::ExtractToFolder);
+                }
+                if ui
+                    .add_sized([400.0, 30.0], egui::Button::new("取消（什么都不做）"))
+                    .clicked()
+                {
+                    action = AskAction::Cancel;
+                }
                 return;
             }
 
-            ui.label(format!("目标：{}", prompt.dest));
+            let (title, dest) = match prompt.choice {
+                Some(AskChoice::ExtractHere) => ("解压到当前文件夹", &prompt.here_dest),
+                Some(AskChoice::ExtractToFolder) => ("解压到独立文件夹", &prompt.folder_dest),
+                None => unreachable!(),
+            };
+            ui.strong(title);
+            ui.label(format!("目标：{dest}"));
 
             ui.label("冲突策略");
             ui.horizontal(|ui| {
@@ -100,13 +128,14 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
 
             ui.horizontal(|ui| {
                 if ui.button("返回").clicked() {
-                    prompt.show_options = false;
+                    prompt.choice = None;
                 }
                 if ui.button("取消").clicked() {
                     action = AskAction::Cancel;
                 }
                 if ui.button("开始解压").clicked() {
                     action = AskAction::Confirm(AskConfirmation {
+                        choice: prompt.choice.unwrap(),
                         conflict: prompt.conflict,
                         encoding: prompt.encoding,
                         open_folder_after: prompt.open_folder_after,
