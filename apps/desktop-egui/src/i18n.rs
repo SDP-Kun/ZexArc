@@ -88,6 +88,17 @@ pub enum Key {
     CompressRunning,
     CompressDone,
     CompressFailed,
+    TaskExtractTitle,
+    TaskCreateTitle,
+    TaskRetry,
+    TaskViewLog,
+    TaskOpenFolder,
+    TaskSecondsToClose,
+    TaskDone,
+    TaskFailed,
+    CloseWhileBusy,
+    CloseAnyway,
+    CloseCancel,
     CompressEmptySources,
     CompressOutputEmpty,
     CompressOutputExists,
@@ -217,6 +228,17 @@ fn zh(key: Key) -> &'static str {
         Key::CompressRunning => "正在压缩",
         Key::CompressDone => "压缩完成",
         Key::CompressFailed => "压缩失败",
+        Key::TaskExtractTitle => "解压任务",
+        Key::TaskCreateTitle => "压缩任务",
+        Key::TaskRetry => "重试",
+        Key::TaskViewLog => "查看日志",
+        Key::TaskOpenFolder => "打开文件夹",
+        Key::TaskSecondsToClose => "秒后自动关闭",
+        Key::TaskDone => "完成",
+        Key::TaskFailed => "失败",
+        Key::CloseWhileBusy => "有任务正在运行，确定要退出吗？",
+        Key::CloseAnyway => "仍要退出",
+        Key::CloseCancel => "取消",
         Key::CompressEmptySources => "请先添加文件或文件夹。",
         Key::CompressOutputEmpty => "请选择输出文件。",
         Key::CompressOutputExists => "输出文件已存在，再次点击开始将覆盖。",
@@ -341,6 +363,17 @@ fn en(key: Key) -> &'static str {
         Key::CompressRunning => "Compressing",
         Key::CompressDone => "Compression complete",
         Key::CompressFailed => "Compression failed",
+        Key::TaskExtractTitle => "Extraction task",
+        Key::TaskCreateTitle => "Compression task",
+        Key::TaskRetry => "Retry",
+        Key::TaskViewLog => "View log",
+        Key::TaskOpenFolder => "Open folder",
+        Key::TaskSecondsToClose => "seconds until close",
+        Key::TaskDone => "Completed",
+        Key::TaskFailed => "Failed",
+        Key::CloseWhileBusy => "A task is still running. Quit anyway?",
+        Key::CloseAnyway => "Quit anyway",
+        Key::CloseCancel => "Cancel",
         Key::CompressEmptySources => "Add files or folders first.",
         Key::CompressOutputEmpty => "Choose an output file.",
         Key::CompressOutputExists => "Output already exists; click Start again to overwrite.",
@@ -420,6 +453,24 @@ mod tests {
             Key::EditSelectFirst,
             Key::EditDuplicate,
             Key::EditInvalidPath,
+        ] {
+            assert!(!t(LanguageSetting::ZhCn, key).is_empty());
+            assert!(!t(LanguageSetting::En, key).is_empty());
+        }
+    }
+
+    #[test]
+    fn task_window_labels_are_translated() {
+        for key in [
+            Key::TaskExtractTitle,
+            Key::TaskCreateTitle,
+            Key::TaskRetry,
+            Key::TaskViewLog,
+            Key::TaskOpenFolder,
+            Key::TaskSecondsToClose,
+            Key::CloseWhileBusy,
+            Key::CloseAnyway,
+            Key::CloseCancel,
         ] {
             assert!(!t(LanguageSetting::ZhCn, key).is_empty());
             assert!(!t(LanguageSetting::En, key).is_empty());

@@ -3,6 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Instant;
 
 use zex_app::edit_job::{validate_rename, EditOperation, EditRequest};
 use zex_app::{
@@ -36,8 +37,8 @@ use crate::ui::file_table::{parent_dir, show_file_table, TableActivation};
 use crate::ui::format_bytes;
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
 use crate::ui::progress::{
-    show_create_progress, show_progress, CreateProgressAction, CreateUiState, ExtractUiState,
-    ProgressAction,
+    append_error_log, should_confirm_close, show_create_progress, show_progress,
+    CreateProgressAction, CreateUiState, ExtractUiState, ProgressAction,
 };
 use crate::ui::settings::{show_settings, SettingsAction};
 use crate::ui::status_bar::show_status_bar;
@@ -123,6 +124,10 @@ pub struct ZexApp {
     shell_had_failure: bool,
     shell_keep_open: bool,
     close_after_shell: bool,
+    last_extract_request: Option<zex_app::ExtractRequest>,
+    last_extract_dest: Option<PathBuf>,
+    close_confirm: bool,
+    allow_close: bool,
     dark: bool,
 }
 
@@ -192,6 +197,10 @@ impl ZexApp {
             shell_had_failure: false,
             shell_keep_open: false,
             close_after_shell: false,
+            last_extract_request: None,
+            last_extract_dest: None,
+            close_confirm: false,
+            allow_close: false,
             dark,
         }
     }
@@ -294,24 +303,28 @@ impl ZexApp {
                     self.extract.apply_progress(progress);
                 }
                 Event::ExtractDone(event) => {
+                    let dest = event.dest.clone();
                     self.extract.apply_done(&event.report);
                     self.cancel = None;
+                    self.last_extract_dest = Some(dest.clone());
                     if event.open_folder_after {
-                        let _ = self.command_tx.send(Command::OpenShell(event.dest));
+                        let _ = self.command_tx.send(Command::OpenShell(dest));
                     }
-                    if self.shell_auto_close
-                        && self.shell_queue.is_empty()
-                        && !self.shell_keep_open
-                        && !self.shell_had_failure
-                    {
-                        self.close_after_shell = true;
+                    let queue_pending = !self.shell_queue.is_empty();
+                    // 队列还有任务或有失败时先不启动倒计时；全部成功且队列为空才自动关闭。
+                    if queue_pending || self.shell_keep_open || self.shell_had_failure {
+                        self.extract.countdown = None;
                     } else {
+                        self.extract.countdown = Some(3.0);
+                    }
+                    if queue_pending {
                         self.start_next_shell();
                     }
                 }
                 Event::ExtractFailed { kind, request } => {
                     let password_error = is_password_error(&kind);
                     let archive = request.archive.clone();
+                    let dest = request.dest.clone();
                     self.extract.apply_error(kind.clone());
                     self.cancel = None;
                     if password_error {
@@ -326,18 +339,25 @@ impl ZexApp {
                             },
                         });
                     } else {
-                        self.error = Some(format!(
-                            "{}: {}",
-                            t(self.settings.language, Key::CompressFailed),
-                            archive.display()
-                        ));
+                        // 只记录错误类型与路径摘要，绝不写入密码。
+                        let message = format!(
+                            "extract failed: kind={kind} archive={} dest={}",
+                            archive.display(),
+                            dest.display()
+                        );
+                        let _ = append_error_log(&error_log_path(), &message);
+                        self.last_extract_request = Some(request);
+                        self.last_extract_dest = Some(dest);
+                        self.shell_keep_open = true;
                         self.shell_had_failure = true;
-                        self.start_next_shell();
+                        // 保留浮窗，等待用户重试或查看日志；不自动推进队列。
                     }
                 }
                 Event::ExtractCancelled => {
                     self.extract = ExtractUiState::default();
                     self.cancel = None;
+                    self.last_extract_request = None;
+                    self.last_extract_dest = None;
                     self.shell_queue.clear();
                 }
                 Event::CreateProgress(progress) => {
@@ -480,12 +500,30 @@ impl ZexApp {
         let Some(listing) = &self.listing else {
             return;
         };
+        self.shell_keep_open = false;
+        self.shell_had_failure = false;
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
+        let total = if entries.is_none() {
+            Some(
+                listing
+                    .entries
+                    .iter()
+                    .filter(|entry| !entry.is_dir)
+                    .filter_map(|entry| entry.size)
+                    .sum(),
+            )
+        } else {
+            None
+        };
         self.extract = ExtractUiState {
             running: true,
+            total,
+            started_at: Some(Instant::now()),
             ..ExtractUiState::default()
         };
+        self.last_extract_request = None;
+        self.last_extract_dest = None;
         self.extract_open_folder = self.settings.open_folder_after_extract;
         let encoding = self
             .encoding_hint
@@ -514,6 +552,8 @@ impl ZexApp {
             self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
             return;
         }
+        self.shell_keep_open = false;
+        self.shell_had_failure = false;
         let request = zex_app::ExtractRequest {
             archive,
             dest,
@@ -534,9 +574,12 @@ impl ZexApp {
         self.cancel = Some(cancel.clone());
         self.extract = ExtractUiState {
             running: true,
+            started_at: Some(Instant::now()),
             ..ExtractUiState::default()
         };
         self.extract_open_folder = open_folder_after;
+        self.last_extract_request = Some(request.clone());
+        self.last_extract_dest = Some(request.dest.clone());
         let _ = self.command_tx.send(Command::Extract {
             request,
             open_folder_after,
@@ -854,6 +897,41 @@ impl ZexApp {
     }
 
     fn show_overlays(&mut self, ctx: &egui::Context) {
+        if self.close_confirm {
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new(t(self.settings.language, Key::Close))
+                .order(egui::Order::Foreground)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(360.0);
+                    ui.label(t(self.settings.language, Key::CloseWhileBusy));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(t(self.settings.language, Key::CloseAnyway))
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if ui
+                            .button(t(self.settings.language, Key::CloseCancel))
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.close_confirm = false;
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if cancel {
+                self.close_confirm = false;
+            }
+        }
+
         if self.pending_shell_disable {
             let mut confirm = false;
             let mut cancel = false;
@@ -965,14 +1043,45 @@ impl ZexApp {
             }
         }
 
-        match show_progress(ctx, &self.extract) {
+        match show_progress(ctx, &mut self.extract, self.settings.language) {
             ProgressAction::Cancel => {
                 if let Some(cancel) = &self.cancel {
                     cancel.cancel();
                 }
             }
-            ProgressAction::Dismiss => {
+            ProgressAction::Retry => {
+                if let Some(request) = self.last_extract_request.clone() {
+                    // 重试成功后恢复自动关闭语义。
+                    self.shell_keep_open = false;
+                    self.shell_had_failure = false;
+                    self.send_extract(request, self.extract_open_folder);
+                }
+            }
+            ProgressAction::OpenFolder => {
+                if let Some(dest) = self.last_extract_dest.clone() {
+                    let _ = self.command_tx.send(Command::OpenShell(dest));
+                }
+            }
+            ProgressAction::ViewLog => {
+                let _ = self.command_tx.send(Command::OpenShell(error_log_path()));
+            }
+            ProgressAction::Close => {
+                let expired = self.extract.done
+                    && self
+                        .extract
+                        .countdown
+                        .is_some_and(|remaining| remaining <= 0.0);
+                let should_exit = expired
+                    && self.shell_auto_close
+                    && self.shell_queue.is_empty()
+                    && !self.shell_had_failure
+                    && !self.shell_keep_open;
                 self.extract = ExtractUiState::default();
+                if should_exit {
+                    self.close_after_shell = true;
+                } else {
+                    self.start_next_shell();
+                }
             }
             ProgressAction::None => {}
         }
@@ -1075,8 +1184,11 @@ impl ZexApp {
                     request.password = Some(password);
                     self.extract = ExtractUiState {
                         running: true,
+                        started_at: Some(Instant::now()),
                         ..ExtractUiState::default()
                     };
+                    self.last_extract_request = Some(request.clone());
+                    self.last_extract_dest = Some(request.dest.clone());
                     let cancel = CancelToken::new();
                     self.cancel = Some(cancel.clone());
                     let _ = self.command_tx.send(Command::Extract {
@@ -1177,7 +1289,23 @@ impl ZexApp {
         }
     }
 
+    /// 拦截关闭请求：有任务或队列未清空时先弹确认。
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if self.allow_close {
+            return;
+        }
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        let running = self.cancel.is_some() || self.extract.running || self.create.running;
+        if should_confirm_close(running, self.shell_queue.len()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.close_confirm = true;
+        }
+    }
+
     fn draw(&mut self, ui: &mut egui::Ui) {
+        self.handle_close_request(ui.ctx());
         self.drain_events();
         let dark = ui.ctx().theme() == egui::Theme::Dark;
         if dark != self.dark {
@@ -1197,6 +1325,11 @@ impl ZexApp {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
+                // 新一批外壳任务开始时清掉上一批的失败/保留状态。
+                if self.shell_queue.is_empty() && self.cancel.is_none() {
+                    self.shell_keep_open = false;
+                    self.shell_had_failure = false;
+                }
                 self.shell_queue.push_back(command);
             } else {
                 self.handle_double_click_path(message);
@@ -1231,6 +1364,8 @@ impl ZexApp {
         self.start_next_shell();
         if self.close_after_shell {
             self.close_after_shell = false;
+            // shell 自动关闭路径直接退出，不再触发关闭确认。
+            self.allow_close = true;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
@@ -1661,6 +1796,11 @@ fn conflict_policy(conflict: ConflictSetting) -> ConflictPolicy {
         ConflictSetting::Overwrite => ConflictPolicy::Overwrite,
         ConflictSetting::Skip => ConflictPolicy::Skip,
     }
+}
+
+/// 错误日志路径：与设置同目录的 `error.log`。
+fn error_log_path() -> PathBuf {
+    settings_path().with_file_name("error.log")
 }
 
 fn archive_stem(path: &Path) -> String {
