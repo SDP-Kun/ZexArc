@@ -31,9 +31,10 @@ pub use settings::{
     Settings, ThemeSetting, ViewMode,
 };
 pub use shell::{
-    associations_registered, is_progid_default, open_default_apps_settings, register_context_menu,
-    register_file_associations, unregister_context_menu, unregister_file_associations, ShellPaths,
-    SHELL_CLSID,
+    associations_registered, decode_forward, encode_forward, is_progid_default, menu_commands,
+    open_default_apps_settings, parse_shell_args, register_context_menu,
+    register_file_associations, unregister_context_menu, unregister_file_associations,
+    ShellCommand, ShellMenuCommand, ShellPaths, SHELL_CLSID,
 };
 pub use single_instance::{
     acquire, acquire_on, archive_from_args, forward, forward_show, forward_show_to, forward_to,

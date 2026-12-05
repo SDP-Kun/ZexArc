@@ -5,6 +5,10 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
+use crate::double_click::is_supported_archive;
+
 /// COM 服务器 CLSID（固定值）。
 pub const SHELL_CLSID: &str = "{7B3C9A4E-2F6D-4C8B-9E1A-5D2F8C7A6B10}";
 
@@ -18,6 +22,130 @@ pub const ARCHIVE_EXTENSIONS: &[&str] = &[
 pub struct ShellPaths {
     pub exe: PathBuf,
     pub dll: PathBuf,
+}
+
+/// 由资源管理器菜单触发的命令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellCommand {
+    Open(PathBuf),
+    ExtractHere(Vec<PathBuf>),
+    ExtractTo(Vec<PathBuf>),
+    Compress(Vec<PathBuf>),
+    Append(Vec<PathBuf>),
+}
+
+/// 当前选择可用的菜单项。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShellMenuCommand {
+    Open,
+    ExtractHere,
+    ExtractTo,
+    Compress,
+    Append,
+}
+
+/// 根据选择决定菜单项。
+pub fn menu_commands(items: &[PathBuf]) -> Vec<ShellMenuCommand> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+    let all_archives = items.iter().all(|path| is_supported_archive(path));
+    if all_archives {
+        let mut commands = Vec::new();
+        if items.len() == 1 {
+            commands.push(ShellMenuCommand::Open);
+        }
+        commands.extend([
+            ShellMenuCommand::ExtractHere,
+            ShellMenuCommand::ExtractTo,
+            ShellMenuCommand::Compress,
+            ShellMenuCommand::Append,
+        ]);
+        commands
+    } else {
+        vec![ShellMenuCommand::Compress, ShellMenuCommand::Append]
+    }
+}
+
+/// 解析 shell 子命令；非 shell 参数返回 `None`，交给现有启动逻辑。
+pub fn parse_shell_args(args: &[String]) -> Result<Option<ShellCommand>, String> {
+    let Some(first) = args.first() else {
+        return Ok(None);
+    };
+    let paths = || -> Result<Vec<PathBuf>, String> {
+        if args.len() < 2 {
+            return Err(format!("{first} requires at least one path"));
+        }
+        Ok(args[1..].iter().map(PathBuf::from).collect())
+    };
+    let command = match first.as_str() {
+        "--shell-open" => {
+            if args.len() != 2 {
+                return Err("--shell-open requires exactly one path".to_owned());
+            }
+            ShellCommand::Open(PathBuf::from(&args[1]))
+        }
+        "--shell-extract-here" => ShellCommand::ExtractHere(paths()?),
+        "--shell-extract-to" => ShellCommand::ExtractTo(paths()?),
+        "--shell-compress" => ShellCommand::Compress(paths()?),
+        "--shell-append" => ShellCommand::Append(paths()?),
+        _ => return Ok(None),
+    };
+    Ok(Some(command))
+}
+
+#[derive(Serialize, Deserialize)]
+struct ForwardMessage {
+    command: String,
+    paths: Vec<PathBuf>,
+}
+
+/// 把 shell 命令编码成单实例转发的 JSON 行。
+pub fn encode_forward(command: &ShellCommand) -> String {
+    let message = match command {
+        ShellCommand::Open(path) => ForwardMessage {
+            command: "open".to_owned(),
+            paths: vec![path.clone()],
+        },
+        ShellCommand::ExtractHere(paths) => ForwardMessage {
+            command: "extract-here".to_owned(),
+            paths: paths.clone(),
+        },
+        ShellCommand::ExtractTo(paths) => ForwardMessage {
+            command: "extract-to".to_owned(),
+            paths: paths.clone(),
+        },
+        ShellCommand::Compress(paths) => ForwardMessage {
+            command: "compress".to_owned(),
+            paths: paths.clone(),
+        },
+        ShellCommand::Append(paths) => ForwardMessage {
+            command: "append".to_owned(),
+            paths: paths.clone(),
+        },
+    };
+    serde_json::to_string(&message).unwrap_or_default()
+}
+
+/// 解码转发内容；旧版本的单路径格式按 `Open` 处理。
+pub fn decode_forward(raw: &str) -> Option<ShellCommand> {
+    let raw = raw.trim();
+    if raw.is_empty() || raw == crate::single_instance::SHOW_SENTINEL {
+        return None;
+    }
+    if !raw.starts_with('{') {
+        return Some(ShellCommand::Open(PathBuf::from(raw)));
+    }
+    let message: ForwardMessage = serde_json::from_str(raw).ok()?;
+    let paths = message.paths;
+    match message.command.as_str() {
+        "open" => paths.into_iter().next().map(ShellCommand::Open),
+        "extract-here" => Some(ShellCommand::ExtractHere(paths)),
+        "extract-to" => Some(ShellCommand::ExtractTo(paths)),
+        "compress" => Some(ShellCommand::Compress(paths)),
+        "append" => Some(ShellCommand::Append(paths)),
+        _ => None,
+    }
 }
 
 /// 注册右键菜单（HKCU）。
@@ -407,5 +535,74 @@ mod tests {
         assert!(associations_registered_at(&root));
         unregister_file_associations_at(&root).unwrap();
         assert!(!associations_registered_at(&root));
+    }
+}
+
+#[cfg(test)]
+mod command_tests {
+    use super::*;
+
+    #[test]
+    fn menu_for_mixed_selection_only_offers_compress() {
+        let items = [PathBuf::from("a.zip"), PathBuf::from("b.txt")];
+        assert_eq!(
+            menu_commands(&items),
+            vec![ShellMenuCommand::Compress, ShellMenuCommand::Append]
+        );
+    }
+
+    #[test]
+    fn menu_for_multiple_archives_hides_open() {
+        let items = [PathBuf::from("a.zip"), PathBuf::from("b.7z")];
+        assert_eq!(
+            menu_commands(&items),
+            vec![
+                ShellMenuCommand::ExtractHere,
+                ShellMenuCommand::ExtractTo,
+                ShellMenuCommand::Compress,
+                ShellMenuCommand::Append
+            ]
+        );
+    }
+
+    #[test]
+    fn menu_for_single_archive_includes_open() {
+        assert_eq!(
+            menu_commands(&[PathBuf::from("a.zip")]),
+            vec![
+                ShellMenuCommand::Open,
+                ShellMenuCommand::ExtractHere,
+                ShellMenuCommand::ExtractTo,
+                ShellMenuCommand::Compress,
+                ShellMenuCommand::Append
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_shell_extract_here_paths() {
+        let args = vec![
+            "--shell-extract-here".to_owned(),
+            "a.zip".to_owned(),
+            "b.rar".to_owned(),
+        ];
+        assert_eq!(
+            parse_shell_args(&args).unwrap(),
+            Some(ShellCommand::ExtractHere(vec![
+                PathBuf::from("a.zip"),
+                PathBuf::from("b.rar")
+            ]))
+        );
+    }
+
+    #[test]
+    fn forward_round_trips_and_accepts_legacy_paths() {
+        let command = ShellCommand::Compress(vec![PathBuf::from("a.txt")]);
+        assert_eq!(decode_forward(&encode_forward(&command)), Some(command));
+        assert_eq!(
+            decode_forward(r"C:\归档\示例.zip"),
+            Some(ShellCommand::Open(PathBuf::from(r"C:\归档\示例.zip")))
+        );
+        assert_eq!(decode_forward(crate::single_instance::SHOW_SENTINEL), None);
     }
 }
