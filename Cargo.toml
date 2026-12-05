@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/zex-core", "crates/zex-formats", "crates/zex-app", "tools/icon-gen", "apps/desktop-egui"]
+members = ["crates/zex-core", "crates/zex-formats", "crates/zex-app", "crates/zex-shell-win", "tools/icon-gen", "apps/desktop-egui"]
 
 [workspace.package]
 version = "0.1.0"
