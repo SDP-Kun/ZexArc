@@ -74,12 +74,17 @@ jobs:
           $publisher = if ($env:SIGNPATH_PUBLISHER) { $env:SIGNPATH_PUBLISHER } else { 'CN=ZexArch' }
           ./scripts/package-msix.ps1 -Publisher $publisher
 
+      - name: Build MSI
+        shell: pwsh
+        run: ./scripts/package-msi.ps1
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: zexarch-release
           path: |
             target/green/ZexArch-0.1.0-win-x64.zip
+            target/green/ZexArch-0.1.0-x64.msi
             target/green/ZexArch.Shell.msix
             target/green/ZexArch-0.1.0-win-x64/ZexArch.exe
             target/green/ZexArch-0.1.0-win-x64/zex-shell-win-0.1.0.dll

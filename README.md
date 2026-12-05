@@ -82,7 +82,15 @@ cargo run -p zex-arch-egui
 cargo build --release -p zex-arch-egui
 ```
 
-产物是 `target/release/zex-arch-egui.exe`。发布时把它与以下文件放在同一目录并压缩：
+构建 MSI（按用户安装，不需要管理员）：
+
+```powershell
+powershell -File scripts/package-msi.ps1
+```
+
+产物是 `target/green/ZexArch-0.1.0-x64.msi`。
+
+绿色版产物是 `target/release/zex-arch-egui.exe`。发布时把它与以下文件放在同一目录并压缩：
 
 - `THIRD-PARTY-NOTICES.md`
 - `THIRD-PARTY-LICENSES.txt`（由 `Cargo.lock` 中全部 crates 的许可证文本生成）

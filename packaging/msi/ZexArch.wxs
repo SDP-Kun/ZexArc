@@ -1,0 +1,108 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+    Name="ZexArch"
+    Manufacturer="SDP-Kun"
+    Version="0.1.0"
+    UpgradeCode="A130382C-A208-4344-BEB3-8777CC46E250"
+    Language="1033"
+    Scope="perUser"
+    Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of ZexArch is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="..\..\apps\desktop-egui\assets\icon\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/SDP-Kun/ZexArc" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="ZexArch">
+          <Directory Id="ThirdPartyNoticesDir" Name="THIRD-PARTY-NOTICES" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="ZexArch" />
+    </StandardDirectory>
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="ZexArch" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentGroupRef Id="NoticesFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+
+    <CustomAction
+      Id="UninstallShell"
+      FileRef="ZexArchExe"
+      ExeCommand="--uninstall-shell"
+      Return="ignore" />
+    <InstallExecuteSequence>
+      <Custom Action="UninstallShell" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="*">
+        <File Id="ZexArchExe" Source="..\..\target\green\ZexArch-0.1.0-win-x64\ZexArch.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="ShellDll" Guid="*">
+        <File Id="ShellDllFile" Source="..\..\target\green\ZexArch-0.1.0-win-x64\zex-shell-win-0.1.0.dll" />
+      </Component>
+      <Component Id="ReadmeFile" Guid="*">
+        <File Id="Readme" Source="..\..\target\green\ZexArch-0.1.0-win-x64\README.txt" />
+      </Component>
+      <Component Id="LicenseMit" Guid="*">
+        <File Id="LicenseMitFile" Source="..\..\target\green\ZexArch-0.1.0-win-x64\LICENSE-MIT" />
+      </Component>
+      <Component Id="LicenseApache" Guid="*">
+        <File Id="LicenseApacheFile" Source="..\..\target\green\ZexArch-0.1.0-win-x64\LICENSE-APACHE" />
+      </Component>
+      <Component Id="ThirdPartyNotices" Guid="*">
+        <File Id="ThirdPartyNoticesFile" Source="..\..\target\green\ZexArch-0.1.0-win-x64\THIRD-PARTY-NOTICES.md" />
+      </Component>
+      <Component Id="ThirdPartyLicenses" Guid="*">
+        <File Id="ThirdPartyLicensesFile" Source="..\..\target\green\ZexArch-0.1.0-win-x64\THIRD-PARTY-LICENSES.txt" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="NoticesFiles" Directory="ThirdPartyNoticesDir">
+      <Component Id="UnrarLicense" Guid="*">
+        <File Id="UnrarLicenseFile" Source="..\..\target\green\ZexArch-0.1.0-win-x64\THIRD-PARTY-NOTICES\unrar-rs-LICENSE.txt" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <DirectoryRef Id="AppMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="*">
+        <Shortcut
+          Id="StartMenuShortcut"
+          Name="ZexArch"
+          Description="ZexArch archive manager"
+          Target="[INSTALLFOLDER]ZexArch.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon" />
+        <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+        <RegistryValue Root="HKCU" Key="Software\ZexArch" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="DesktopShortcut" Guid="*">
+        <Shortcut
+          Id="DesktopShortcut"
+          Name="ZexArch"
+          Description="ZexArch archive manager"
+          Target="[INSTALLFOLDER]ZexArch.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\ZexArch" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>
