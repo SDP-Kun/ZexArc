@@ -9,7 +9,7 @@ fn single_folder_includes_itself_as_root() {
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("a.jpg"), b"x").unwrap();
 
-    let roots = source_roots(&[folder.clone()]);
+    let roots = source_roots(std::slice::from_ref(&folder));
     let plans = plan_entries(&roots, &[]).unwrap();
     let names: Vec<_> = plans.iter().map(|p| p.archive_path.as_str()).collect();
     assert!(names.contains(&"photos/"));
@@ -52,7 +52,11 @@ fn output_inside_source_is_excluded() {
     let out = folder.join("out.zip");
     fs::write(&out, b"zip").unwrap();
 
-    let plans = plan_entries(&source_roots(&[folder]), &[out.clone()]).unwrap();
+    let plans = plan_entries(
+        &source_roots(std::slice::from_ref(&folder)),
+        std::slice::from_ref(&out),
+    )
+    .unwrap();
     assert!(!plans
         .iter()
         .any(|p| p.source.as_deref() == Some(out.as_path())));
