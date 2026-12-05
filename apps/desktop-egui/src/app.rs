@@ -1,13 +1,13 @@
 //! 应用状态与 eframe 入口。
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use zex_app::{
     is_executable_entry, is_supported_archive, load_settings, resolve_double_click, save_settings,
     settings_path, ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting,
-    LanguageSetting, Settings, ViewMode,
+    LanguageSetting, Settings, ShellCommand, ViewMode,
 };
 use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
@@ -15,8 +15,7 @@ use zex_core::progress::CancelToken;
 use crate::fonts::install_cjk_fonts;
 use crate::i18n::{t, Key};
 use crate::jobs::{
-    first_archive_arg, is_password_error, spawn_worker, Command, EntryOpenMode, EntryOpenRequest,
-    Event, OpenRequest,
+    is_password_error, spawn_worker, Command, EntryOpenMode, EntryOpenRequest, Event, OpenRequest,
 };
 use crate::theme::{apply_theme, palette};
 use crate::ui::breadcrumbs::show_breadcrumbs;
@@ -88,28 +87,43 @@ pub struct ZexApp {
     encoding_hint: Option<String>,
     compress: Option<CompressState>,
     create: CreateUiState,
+    shell_queue: VecDeque<ShellCommand>,
+    shell_auto_close: bool,
+    pending_append: Option<Vec<PathBuf>>,
+    close_after_shell: bool,
     dark: bool,
 }
 
 impl ZexApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, forward_rx: Receiver<String>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        forward_rx: Receiver<String>,
+        initial: Option<ShellCommand>,
+    ) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
         let settings = load_settings(&settings_path());
         apply_theme(&cc.egui_ctx, settings.theme);
+        if settings.shell_context_menu || settings.file_associations {
+            if let Some(paths) = current_shell_paths() {
+                if settings.shell_context_menu {
+                    let _ = zex_app::register_context_menu(&paths);
+                }
+                if settings.file_associations {
+                    let _ = zex_app::register_file_associations(&paths);
+                }
+            }
+        }
         let dark = cc.egui_ctx.theme() == egui::Theme::Dark;
 
         let (command_tx, command_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         spawn_worker(command_rx, event_tx, cc.egui_ctx.clone());
 
-        if let Some(path) = first_archive_arg(std::env::args().skip(1)) {
-            let request = OpenRequest {
-                path,
-                password: None,
-                encoding: encoding_slug(settings.default_encoding).map(str::to_owned),
-            };
-            let _ = command_tx.send(Command::OpenPath(request));
-        }
+        let shell_auto_close = matches!(
+            initial.as_ref(),
+            Some(ShellCommand::ExtractHere(_) | ShellCommand::ExtractTo(_))
+        );
+        let shell_queue = initial.into_iter().collect();
 
         Self {
             view_mode: settings.default_view_mode,
@@ -136,6 +150,10 @@ impl ZexApp {
             encoding_hint: None,
             compress: None,
             create: CreateUiState::default(),
+            shell_queue,
+            shell_auto_close,
+            pending_append: None,
+            close_after_shell: false,
             dark,
         }
     }
@@ -168,6 +186,11 @@ impl ZexApp {
                         .open_request
                         .take()
                         .and_then(|request| request.encoding);
+                    if let Some(paths) = self.pending_append.take() {
+                        self.open_append_dialog(paths);
+                    } else {
+                        self.start_next_shell();
+                    }
                 }
                 Event::OpenFailed { kind, request } => {
                     if is_password_error(&kind) {
@@ -235,11 +258,17 @@ impl ZexApp {
                     if event.open_folder_after {
                         let _ = self.command_tx.send(Command::OpenShell(event.dest));
                     }
+                    if self.shell_auto_close && self.shell_queue.is_empty() {
+                        self.close_after_shell = true;
+                    } else {
+                        self.start_next_shell();
+                    }
                 }
                 Event::ExtractFailed { kind, request } => {
                     let password_error = is_password_error(&kind);
                     self.extract.apply_error(kind.clone());
                     self.cancel = None;
+                    self.shell_queue.clear();
                     if password_error {
                         self.password = Some(PasswordPrompt {
                             request,
@@ -255,6 +284,7 @@ impl ZexApp {
                 Event::ExtractCancelled => {
                     self.extract = ExtractUiState::default();
                     self.cancel = None;
+                    self.shell_queue.clear();
                 }
                 Event::CreateProgress(progress) => {
                     self.create.apply_progress(progress);
@@ -276,10 +306,12 @@ impl ZexApp {
                     let message = error_text(self.settings.language, &error);
                     self.create.apply_error(message);
                     self.cancel = None;
+                    self.shell_queue.clear();
                 }
                 Event::CreateCancelled => {
                     self.create = CreateUiState::default();
                     self.cancel = None;
+                    self.shell_queue.clear();
                 }
                 Event::Refreshed(listing) => {
                     let keep_dir = !self.current_dir.is_empty()
@@ -389,13 +421,6 @@ impl ZexApp {
             self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
             return;
         }
-        let cancel = CancelToken::new();
-        self.cancel = Some(cancel.clone());
-        self.extract = ExtractUiState {
-            running: true,
-            ..ExtractUiState::default()
-        };
-        self.extract_open_folder = open_folder_after;
         let request = zex_app::ExtractRequest {
             archive,
             dest,
@@ -404,11 +429,116 @@ impl ZexApp {
             password: None,
             encoding: encoding_slug(encoding).map(str::to_owned),
         };
+        self.send_extract(request, open_folder_after);
+    }
+
+    fn send_extract(&mut self, request: zex_app::ExtractRequest, open_folder_after: bool) {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return;
+        }
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        self.extract = ExtractUiState {
+            running: true,
+            ..ExtractUiState::default()
+        };
+        self.extract_open_folder = open_folder_after;
         let _ = self.command_tx.send(Command::Extract {
             request,
             open_folder_after,
             cancel,
         });
+    }
+
+    fn start_shell_extract(&mut self, paths: Vec<PathBuf>, to_folder: bool) {
+        let mut iter = paths.into_iter();
+        let Some(first) = iter.next() else {
+            return;
+        };
+        for path in iter.rev() {
+            self.shell_queue.push_front(if to_folder {
+                ShellCommand::ExtractTo(vec![path])
+            } else {
+                ShellCommand::ExtractHere(vec![path])
+            });
+        }
+        let parent = first.parent().unwrap_or_else(|| Path::new("."));
+        let dest = if to_folder {
+            parent.join(
+                first
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .unwrap_or("archive"),
+            )
+        } else {
+            parent.to_path_buf()
+        };
+        let request = zex_app::ExtractRequest {
+            archive: first,
+            dest,
+            conflict: ConflictPolicy::Rename,
+            entries: None,
+            password: None,
+            encoding: self.encoding_hint.clone(),
+        };
+        self.send_extract(request, false);
+    }
+
+    fn open_append_shell(&mut self, paths: Vec<PathBuf>) {
+        if self.listing.is_some() {
+            self.open_append_dialog(paths);
+            return;
+        }
+        let Some(target) = rfd::FileDialog::new()
+            .add_filter(
+                "Archives",
+                &["zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "tgz"],
+            )
+            .pick_file()
+        else {
+            self.shell_queue.clear();
+            return;
+        };
+        self.pending_append = Some(paths);
+        let request = OpenRequest {
+            path: target,
+            password: None,
+            encoding: None,
+        };
+        self.open_request = Some(request.clone());
+        let _ = self.command_tx.send(Command::OpenPath(request));
+    }
+
+    fn start_next_shell(&mut self) {
+        if self.cancel.is_some()
+            || self.compress.is_some()
+            || self.close_after_shell
+            || self.shell_queue.is_empty()
+        {
+            return;
+        }
+        let Some(command) = self.shell_queue.pop_front() else {
+            return;
+        };
+        match command {
+            ShellCommand::Activate(path) => {
+                self.handle_double_click_path(path.display().to_string());
+            }
+            ShellCommand::Open(path) => {
+                let request = OpenRequest {
+                    path,
+                    password: None,
+                    encoding: None,
+                };
+                self.open_request = Some(request.clone());
+                let _ = self.command_tx.send(Command::OpenPath(request));
+            }
+            ShellCommand::ExtractHere(paths) => self.start_shell_extract(paths, false),
+            ShellCommand::ExtractTo(paths) => self.start_shell_extract(paths, true),
+            ShellCommand::Compress(paths) => self.open_new_dialog(paths),
+            ShellCommand::Append(paths) => self.open_append_shell(paths),
+        }
     }
 
     fn open_new_dialog(&mut self, sources: Vec<PathBuf>) {
@@ -438,6 +568,76 @@ impl ZexApp {
             self.encoding_hint.clone(),
             sources,
         ));
+    }
+
+    fn sync_shell_integration(&mut self, before: &Settings) {
+        let Some(paths) = current_shell_paths() else {
+            self.error = Some(
+                t(self.settings.language, Key::ShellRegisterFailed).to_owned()
+                    + "zex-shell-win-*.dll not found",
+            );
+            self.settings.shell_context_menu = before.shell_context_menu;
+            self.settings.file_associations = before.file_associations;
+            return;
+        };
+        if self.settings.shell_context_menu != before.shell_context_menu {
+            let result = if self.settings.shell_context_menu {
+                zex_app::register_context_menu(&paths)
+            } else {
+                zex_app::unregister_context_menu()
+            };
+            if let Err(error) = result {
+                self.settings.shell_context_menu = before.shell_context_menu;
+                self.error = Some(format!(
+                    "{}{error}",
+                    t(self.settings.language, Key::ShellRegisterFailed)
+                ));
+            }
+        }
+        if self.settings.file_associations != before.file_associations {
+            let result = if self.settings.file_associations {
+                zex_app::register_file_associations(&paths)
+            } else {
+                zex_app::unregister_file_associations()
+            };
+            if let Err(error) = result {
+                self.settings.file_associations = before.file_associations;
+                self.error = Some(format!(
+                    "{}{error}",
+                    t(self.settings.language, Key::ShellRegisterFailed)
+                ));
+            }
+        }
+    }
+
+    fn repair_shell(&mut self) {
+        let Some(paths) = current_shell_paths() else {
+            self.error = Some(
+                t(self.settings.language, Key::ShellRegisterFailed).to_owned()
+                    + "zex-shell-win-*.dll not found",
+            );
+            return;
+        };
+        let mut errors = Vec::new();
+        if self.settings.shell_context_menu {
+            if let Err(error) = zex_app::register_context_menu(&paths) {
+                errors.push(error);
+            }
+        }
+        if self.settings.file_associations {
+            if let Err(error) = zex_app::register_file_associations(&paths) {
+                errors.push(error);
+            }
+        }
+        if errors.is_empty() {
+            self.error = None;
+        } else {
+            self.error = Some(format!(
+                "{}{}",
+                t(self.settings.language, Key::ShellRegisterFailed),
+                errors.join("; ")
+            ));
+        }
     }
 
     fn entry_request(&self, path: String, mode: EntryOpenMode) -> Option<EntryOpenRequest> {
@@ -701,6 +901,8 @@ impl ZexApp {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            } else if let Some(command) = zex_app::decode_forward(&message) {
+                self.shell_queue.push_back(command);
             } else {
                 self.handle_double_click_path(message);
             }
@@ -729,6 +931,12 @@ impl ZexApp {
             } else {
                 self.open_new_dialog(dropped);
             }
+        }
+
+        self.start_next_shell();
+        if self.close_after_shell {
+            self.close_after_shell = false;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
 
         let brand = self.brand();
@@ -866,11 +1074,17 @@ impl ZexApp {
             )
             .show(ui, |ui| {
                 if matches!(self.view, View::Settings) {
+                    let before = self.settings.clone();
                     match show_settings(ui, self.settings.language, &mut self.settings) {
                         SettingsAction::Back => self.view = View::Archive,
                         SettingsAction::Changed => {
+                            self.sync_shell_integration(&before);
                             let _ = save_settings(&settings_path(), &self.settings);
                             apply_theme(ui.ctx(), self.settings.theme);
+                        }
+                        SettingsAction::RepairShell => self.repair_shell(),
+                        SettingsAction::OpenDefaultApps => {
+                            let _ = zex_app::open_default_apps_settings();
                         }
                         SettingsAction::None => {}
                     }
@@ -1090,6 +1304,15 @@ fn native_window_handle(frame: &eframe::Frame) -> Option<isize> {
         RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
         _ => None,
     }
+}
+
+fn current_shell_paths() -> Option<zex_app::ShellPaths> {
+    let exe = std::env::current_exe().ok()?;
+    let dll = exe.with_file_name(format!("zex-shell-win-{}.dll", env!("CARGO_PKG_VERSION")));
+    if !dll.exists() {
+        return None;
+    }
+    Some(zex_app::ShellPaths { exe, dll })
 }
 
 fn conflict_policy(conflict: ConflictSetting) -> ConflictPolicy {

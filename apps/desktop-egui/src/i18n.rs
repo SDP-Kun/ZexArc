@@ -95,6 +95,14 @@ pub enum Key {
     CompressBusy,
     RefreshFailed,
     Entries,
+    ShellIntegration,
+    ContextMenu,
+    FileAssociations,
+    ShellRegistered,
+    ShellNotRegistered,
+    RepairRegistration,
+    OpenDefaultApps,
+    ShellRegisterFailed,
 }
 
 /// 取文案。
@@ -197,6 +205,14 @@ fn zh(key: Key) -> &'static str {
         Key::CompressBusy => "已有任务正在进行。",
         Key::RefreshFailed => "刷新失败：",
         Key::Entries => "条目",
+        Key::ShellIntegration => "系统集成",
+        Key::ContextMenu => "资源管理器右键菜单",
+        Key::FileAssociations => "文件关联",
+        Key::ShellRegistered => "右键菜单已注册。",
+        Key::ShellNotRegistered => "右键菜单未注册。",
+        Key::RepairRegistration => "修复注册",
+        Key::OpenDefaultApps => "打开默认应用设置",
+        Key::ShellRegisterFailed => "系统集成注册失败：",
     }
 }
 
@@ -292,6 +308,14 @@ fn en(key: Key) -> &'static str {
         Key::CompressBusy => "Another task is already running.",
         Key::RefreshFailed => "Refresh failed: ",
         Key::Entries => "Entries",
+        Key::ShellIntegration => "System integration",
+        Key::ContextMenu => "Explorer context menu",
+        Key::FileAssociations => "File associations",
+        Key::ShellRegistered => "Context menu is registered.",
+        Key::ShellNotRegistered => "Context menu is not registered.",
+        Key::RepairRegistration => "Repair registration",
+        Key::OpenDefaultApps => "Open default apps",
+        Key::ShellRegisterFailed => "Shell integration failed: ",
     }
 }
 

@@ -27,6 +27,9 @@ pub struct ShellPaths {
 /// 由资源管理器菜单触发的命令。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellCommand {
+    /// 裸路径 / 文件关联：按「双击压缩包」设置执行。
+    Activate(PathBuf),
+    /// 强制在主窗口打开列表。
     Open(PathBuf),
     ExtractHere(Vec<PathBuf>),
     ExtractTo(Vec<PathBuf>),
@@ -103,6 +106,10 @@ struct ForwardMessage {
 /// 把 shell 命令编码成单实例转发的 JSON 行。
 pub fn encode_forward(command: &ShellCommand) -> String {
     let message = match command {
+        ShellCommand::Activate(path) => ForwardMessage {
+            command: "activate".to_owned(),
+            paths: vec![path.clone()],
+        },
         ShellCommand::Open(path) => ForwardMessage {
             command: "open".to_owned(),
             paths: vec![path.clone()],
@@ -134,11 +141,12 @@ pub fn decode_forward(raw: &str) -> Option<ShellCommand> {
         return None;
     }
     if !raw.starts_with('{') {
-        return Some(ShellCommand::Open(PathBuf::from(raw)));
+        return Some(ShellCommand::Activate(PathBuf::from(raw)));
     }
     let message: ForwardMessage = serde_json::from_str(raw).ok()?;
     let paths = message.paths;
     match message.command.as_str() {
+        "activate" => paths.into_iter().next().map(ShellCommand::Activate),
         "open" => paths.into_iter().next().map(ShellCommand::Open),
         "extract-here" => Some(ShellCommand::ExtractHere(paths)),
         "extract-to" => Some(ShellCommand::ExtractTo(paths)),
@@ -208,6 +216,23 @@ pub fn unregister_file_associations() -> Result<(), String> {
     }
     #[cfg(not(windows))]
     Err(unsupported())
+}
+
+/// 是否已经注册了右键菜单 COM 服务器。
+pub fn context_menu_registered() -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(format!(
+                "Software\\Classes\\CLSID\\{SHELL_CLSID}\\InprocServer32"
+            ))
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 /// 是否已经注册了任一归档 ProgID。
@@ -377,7 +402,7 @@ fn register_file_associations_at(root: &str, paths: &ShellPaths) -> Result<(), S
         let progid = format!("ZexArch.{extension}");
         let (open_with, _) = classes
             .create_subkey(format!(r".{extension}\OpenWithProgids"))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("OpenWithProgids .{extension}: {error}"))?;
         open_with
             .set_raw_value(
                 &progid,
@@ -386,23 +411,23 @@ fn register_file_associations_at(root: &str, paths: &ShellPaths) -> Result<(), S
                     vtype: REG_NONE,
                 },
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("OpenWithProgids value {progid}: {error}"))?;
 
         let (progid_key, _) = classes
             .create_subkey(&progid)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("ProgID {progid}: {error}"))?;
         progid_key
             .set_value("", &format!("ZexArch {extension} archive"))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("ProgID default {progid}: {error}"))?;
         progid_key
             .set_value("DefaultIcon", &format!("{exe},0"))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("ProgID icon {progid}: {error}"))?;
         let (command, _) = progid_key
             .create_subkey(r"shell\open\command")
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("ProgID command {progid}: {error}"))?;
         command
             .set_value("", &format!("\"{exe}\" \"%1\""))
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("ProgID command value {progid}: {error}"))?;
     }
     Ok(())
 }
@@ -601,7 +626,7 @@ mod command_tests {
         assert_eq!(decode_forward(&encode_forward(&command)), Some(command));
         assert_eq!(
             decode_forward(r"C:\归档\示例.zip"),
-            Some(ShellCommand::Open(PathBuf::from(r"C:\归档\示例.zip")))
+            Some(ShellCommand::Activate(PathBuf::from(r"C:\归档\示例.zip")))
         );
         assert_eq!(decode_forward(crate::single_instance::SHOW_SENTINEL), None);
     }

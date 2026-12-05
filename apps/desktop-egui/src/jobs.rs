@@ -427,6 +427,7 @@ fn run_extract_job(
 /// 从命令行参数里挑第一个「存在且受支持」的归档。
 ///
 /// 跳过以 `-` 开头的开关与不存在的路径；多个归档只取第一个。
+#[cfg(test)]
 pub fn first_archive_arg(args: impl Iterator<Item = String>) -> Option<PathBuf> {
     for arg in args {
         if arg.starts_with('-') {

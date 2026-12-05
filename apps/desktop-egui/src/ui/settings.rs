@@ -6,8 +6,8 @@
 
 use egui::{Align, Color32, FontId, Layout, RichText, Sense, Stroke};
 use zex_app::{
-    ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting, Settings, ThemeSetting,
-    ViewMode,
+    context_menu_registered, ConflictSetting, DoubleClickAction, EncodingSetting, LanguageSetting,
+    Settings, ThemeSetting, ViewMode,
 };
 
 use crate::i18n::{t, Key};
@@ -26,6 +26,8 @@ pub enum SettingsAction {
     None,
     Back,
     Changed,
+    RepairShell,
+    OpenDefaultApps,
 }
 
 /// 画出设置页；任何字段变化都返回 SettingsAction::Changed。
@@ -63,6 +65,9 @@ pub fn show_settings(
                     extraction_section(ui, &p, language, settings, &mut action);
                     divider(ui, &p);
                     double_click_section(ui, &p, language, settings, &mut action);
+                    divider(ui, &p);
+                    shell_section(ui, &p, language, settings, &mut action);
+                    divider(ui, &p);
                     about_section(ui, &p, language);
                 });
         });
@@ -261,6 +266,55 @@ fn double_click_section(
         ) {
             *action = SettingsAction::Changed;
         }
+    });
+}
+
+fn shell_section(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    language: LanguageSetting,
+    settings: &mut Settings,
+    action: &mut SettingsAction,
+) {
+    section(ui, |ui| {
+        section_title(ui, p, t(language, Key::ShellIntegration));
+        if switch_row(
+            ui,
+            p,
+            &mut settings.shell_context_menu,
+            t(language, Key::ContextMenu),
+            None,
+        ) {
+            *action = SettingsAction::Changed;
+        }
+        if switch_row(
+            ui,
+            p,
+            &mut settings.file_associations,
+            t(language, Key::FileAssociations),
+            None,
+        ) {
+            *action = SettingsAction::Changed;
+        }
+        let registered = context_menu_registered();
+        ui.label(
+            RichText::new(if registered {
+                t(language, Key::ShellRegistered)
+            } else {
+                t(language, Key::ShellNotRegistered)
+            })
+            .size(11.5)
+            .color(p.text2),
+        );
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(t(language, Key::RepairRegistration)).clicked() {
+                *action = SettingsAction::RepairShell;
+            }
+            if ui.button(t(language, Key::OpenDefaultApps)).clicked() {
+                *action = SettingsAction::OpenDefaultApps;
+            }
+        });
     });
 }
 

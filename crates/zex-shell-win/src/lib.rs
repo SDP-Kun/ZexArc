@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOTIMPL, HMODULE, S_FALSE, S_OK,
 };
 use windows::Win32::System::Com::{
-    CoTaskMemAlloc, CoTaskMemFree, IClassFactory, IClassFactory_Impl, IBindCtx,
+    CoTaskMemAlloc, CoTaskMemFree, IBindCtx, IClassFactory, IClassFactory_Impl,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleFileNameW, GetModuleHandleExW, GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -21,8 +21,7 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::Win32::UI::Shell::{
     IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl,
-    IShellItemArray, ShellExecuteW, ECF_HASSUBCOMMANDS, ECS_ENABLED, ECS_HIDDEN,
-    SIGDN_FILESYSPATH,
+    IShellItemArray, ShellExecuteW, ECF_HASSUBCOMMANDS, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use zex_app::is_supported_archive;
@@ -145,11 +144,7 @@ impl IExplorerCommand_Impl for RootCommand_Impl {
         Ok(CLSID)
     }
 
-    fn GetState(
-        &self,
-        items: Ref<IShellItemArray>,
-        _slow: BOOL,
-    ) -> windows::core::Result<u32> {
+    fn GetState(&self, items: Ref<IShellItemArray>, _slow: BOOL) -> windows::core::Result<u32> {
         if paths_from_array(items).is_empty() {
             Ok(ECS_HIDDEN.0 as u32)
         } else {
@@ -220,11 +215,7 @@ impl IExplorerCommand_Impl for SubCommand_Impl {
         Ok(GUID::from_u128(CLSID_U128 + self.kind as u128))
     }
 
-    fn GetState(
-        &self,
-        items: Ref<IShellItemArray>,
-        _slow: BOOL,
-    ) -> windows::core::Result<u32> {
+    fn GetState(&self, items: Ref<IShellItemArray>, _slow: BOOL) -> windows::core::Result<u32> {
         let paths = paths_from_array(items);
         if visible(self.kind, &paths) {
             Ok(ECS_ENABLED.0 as u32)
