@@ -148,6 +148,8 @@ pub struct ZexApp {
     close_confirm: bool,
     allow_close: bool,
     startup_ask: bool,
+    task_mode: bool,
+    task_centered: bool,
     dark: bool,
 }
 
@@ -157,6 +159,8 @@ impl ZexApp {
         forward_rx: Receiver<String>,
         initial: Option<ShellCommand>,
         startup_ask: bool,
+        task_mode: bool,
+        task_auto_close: bool,
     ) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
         let _ = FORWARD_CTX.set(cc.egui_ctx.clone());
@@ -178,10 +182,11 @@ impl ZexApp {
         let (event_tx, event_rx) = mpsc::channel();
         spawn_worker(command_rx, event_tx, cc.egui_ctx.clone());
 
-        let shell_auto_close = matches!(
-            initial.as_ref(),
-            Some(ShellCommand::ExtractHere(_) | ShellCommand::ExtractTo(_))
-        );
+        let shell_auto_close = task_auto_close
+            || matches!(
+                initial.as_ref(),
+                Some(ShellCommand::ExtractHere(_) | ShellCommand::ExtractTo(_))
+            );
         let startup_ask =
             startup_ask && matches!(initial.as_ref(), Some(ShellCommand::Activate(_)));
         let ask = if startup_ask {
@@ -240,6 +245,8 @@ impl ZexApp {
             close_confirm: false,
             allow_close: false,
             startup_ask,
+            task_mode,
+            task_centered: false,
             dark,
         }
     }
@@ -263,6 +270,17 @@ impl ZexApp {
         while let Ok(event) = self.event_rx.try_recv() {
             match event {
                 Event::Opened(listing) => {
+                    if self.extract.running && self.extract.total.is_none() {
+                        let total = listing
+                            .entries
+                            .iter()
+                            .filter(|entry| !entry.is_dir)
+                            .filter_map(|entry| entry.size)
+                            .sum::<u64>();
+                        if total > 0 {
+                            self.extract.total = Some(total);
+                        }
+                    }
                     self.expanded = first_level_dirs(&listing);
                     self.current_dir.clear();
                     self.selected = None;
@@ -747,13 +765,24 @@ impl ZexApp {
         } else {
             parent.to_path_buf()
         };
+        let encoding = encoding_slug(self.settings.default_encoding).map(str::to_owned);
+        if self.task_mode {
+            // 先列出归档，任务窗才能算出进度总量和剩余时间。
+            let open = OpenRequest {
+                path: first.clone(),
+                password: None,
+                encoding: encoding.clone(),
+            };
+            self.open_request = Some(open.clone());
+            let _ = self.command_tx.send(Command::OpenPath(open));
+        }
         let request = zex_app::ExtractRequest {
             archive: first,
             dest,
             conflict: ConflictPolicy::Rename,
             entries: None,
             password: None,
-            encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
+            encoding,
         };
         let open_after = single && self.settings.open_folder_after_extract;
         self.send_extract(request, open_after);
@@ -768,6 +797,9 @@ impl ZexApp {
             .pick_file()
         else {
             self.shell_queue.clear();
+            if self.task_mode {
+                self.close_after_shell = true;
+            }
             return;
         };
         self.pending_append = Some(paths);
@@ -1254,7 +1286,7 @@ impl ZexApp {
                     && !self.shell_had_failure
                     && !self.shell_keep_open;
                 self.extract = ExtractUiState::default();
-                if should_exit {
+                if should_exit || self.task_mode {
                     self.close_after_shell = true;
                 } else {
                     self.start_next_shell();
@@ -1293,6 +1325,9 @@ impl ZexApp {
             }
             CreateProgressAction::Dismiss => {
                 self.create = CreateUiState::default();
+                if self.task_mode {
+                    self.close_after_shell = true;
+                }
             }
             CreateProgressAction::None => {}
         }
@@ -1300,7 +1335,11 @@ impl ZexApp {
         if let Some(mut state) = self.compress.take() {
             match show_compress_dialog(ctx, &mut state) {
                 CompressOutcome::None => self.compress = Some(state),
-                CompressOutcome::Cancel => {}
+                CompressOutcome::Cancel => {
+                    if self.task_mode {
+                        self.close_after_shell = true;
+                    }
+                }
                 CompressOutcome::PickFiles => {
                     if let Some(files) = rfd::FileDialog::new().pick_files() {
                         state.add_sources(files);
@@ -1532,6 +1571,32 @@ impl ZexApp {
         // 「先询问」启动时窗口本身就是询问面板，不画主界面背景。
         if self.startup_ask {
             self.show_overlays(ui.ctx());
+            return;
+        }
+
+        // 外壳/双击发起的解压、压缩任务只显示任务窗，不画主列表。
+        if self.task_mode {
+            if !self.task_centered {
+                if let Some(monitor) = ui.ctx().input(|input| input.viewport().monitor_size) {
+                    let size = ui.ctx().viewport_rect().size();
+                    let position = ((monitor - size) / 2.0).max(egui::Vec2::ZERO);
+                    ui.ctx()
+                        .send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                            position.x, position.y,
+                        )));
+                    self.task_centered = true;
+                    ui.ctx().request_repaint();
+                }
+            }
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.panel);
+            self.start_next_shell();
+            self.show_overlays(ui.ctx());
+            self.start_next_drop_extract();
+            if self.close_after_shell {
+                self.close_after_shell = false;
+                self.allow_close = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             return;
         }
 

@@ -79,15 +79,37 @@ fn main() -> eframe::Result {
             .map(|path| ShellCommand::Activate(PathBuf::from(path)))
     };
 
-    // 「先询问」启动时直接显示小询问窗，不先创建主界面。
-    let startup_ask = match &initial {
+    let activation_action = match &initial {
         Some(ShellCommand::Activate(path)) => {
             let settings = zex_app::load_settings(&zex_app::settings_path());
-            zex_app::resolve_double_click(&settings.double_click, path, None).action
-                == zex_app::DoubleClickAction::Ask
+            Some(zex_app::resolve_double_click(&settings.double_click, path, None).action)
         }
+        _ => None,
+    };
+    // 「先询问」启动时直接显示小询问窗，不先创建主界面。
+    let startup_ask = activation_action == Some(zex_app::DoubleClickAction::Ask);
+    // 外壳/双击发起的解压、压缩任务只开小任务窗，不显示主列表。
+    let task_mode = match &initial {
+        Some(
+            ShellCommand::ExtractHere(_)
+            | ShellCommand::ExtractTo(_)
+            | ShellCommand::Compress(_)
+            | ShellCommand::Append(_),
+        ) => true,
+        Some(ShellCommand::Activate(_)) => matches!(
+            activation_action,
+            Some(
+                zex_app::DoubleClickAction::ExtractHere
+                    | zex_app::DoubleClickAction::ExtractToFolder
+            )
+        ),
         _ => false,
     };
+    let task_compress = matches!(
+        &initial,
+        Some(ShellCommand::Compress(_) | ShellCommand::Append(_))
+    );
+    let task_auto_close = task_mode && !task_compress;
 
     let (forward_tx, forward_rx) = std::sync::mpsc::channel();
     let instance = if new_window {
@@ -126,6 +148,12 @@ fn main() -> eframe::Result {
 
     let (inner_size, min_size) = if startup_ask {
         ([436.0, 300.0], [320.0, 200.0])
+    } else if task_mode {
+        if task_compress {
+            ([620.0, 700.0], [520.0, 560.0])
+        } else {
+            ([460.0, 300.0], [420.0, 280.0])
+        }
     } else {
         ([1000.0, 640.0], [860.0, 520.0])
     };
@@ -152,6 +180,8 @@ fn main() -> eframe::Result {
                 forward_rx,
                 initial,
                 startup_ask,
+                task_mode,
+                task_auto_close,
             )))
         }),
     )
