@@ -1,8 +1,8 @@
 //! 浏览器视图的路径面包屑。
 
-use egui::{Align, Layout, RichText, Sense};
+use egui::{Layout, RichText, Sense};
 
-use crate::theme::palette;
+use crate::theme::{palette, Palette};
 
 /// 画出可点击的路径面包屑；返回点击的目标路径（`None` 表示没有点击）。
 pub fn show_breadcrumbs(
@@ -17,46 +17,59 @@ pub fn show_breadcrumbs(
         .collect();
     let mut navigate: Option<String> = None;
 
+    let width = ui.available_width();
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 36.0),
-        Layout::left_to_right(Align::Center),
+        egui::vec2(width, 36.0),
+        Layout::centered_and_justified(egui::Direction::LeftToRight),
         |ui| {
-            ui.add_space(2.0);
-            let root_response = ui
-                .allocate_exact_size(egui::vec2(30.0, 26.0), Sense::click())
-                .1
-                .on_hover_text(archive_name);
-            if root_response.clicked() {
-                navigate = Some(String::new());
-            }
-            ui.label(
-                RichText::new(archive_name)
-                    .size(12.5)
-                    .color(p.accent)
-                    .strong(),
-            );
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
 
-            for (index, &segment) in segments.iter().enumerate() {
-                ui.add_space(4.0);
-                ui.label(RichText::new("›").size(12.0).color(p.text2));
-                ui.add_space(4.0);
+                crumb(ui, p, archive_name, p.accent, true, || {
+                    navigate = Some(String::new());
+                });
 
-                let is_current = index == segments.len() - 1;
-                let (_, response) = ui.allocate_exact_size(egui::vec2(30.0, 26.0), Sense::click());
-                let response = response.on_hover_text(segment);
-                if response.clicked() {
-                    let target = segments[..=index].join("/");
-                    navigate = Some(target);
+                for (index, &segment) in segments.iter().enumerate() {
+                    ui.label(RichText::new("›").size(12.0).color(p.text2));
+                    let is_current = index == segments.len() - 1;
+                    crumb(
+                        ui,
+                        p,
+                        segment,
+                        if is_current { p.text } else { p.text2 },
+                        is_current,
+                        || {
+                            navigate = Some(segments[..=index].join("/"));
+                        },
+                    );
                 }
-                let color = if is_current { p.accent } else { p.text2 };
-                let mut text = RichText::new(segment).size(12.5).color(color);
-                if is_current {
-                    text = text.strong();
-                }
-                ui.label(text);
-            }
+            });
         },
     );
 
     navigate
+}
+
+fn crumb(
+    ui: &mut egui::Ui,
+    p: Palette,
+    text: &str,
+    color: egui::Color32,
+    current: bool,
+    on_click: impl FnOnce(),
+) {
+    let mut text = RichText::new(text).size(12.5).color(color);
+    if current {
+        text = text.strong();
+    }
+    let response = ui
+        .add(egui::Label::new(text).sense(Sense::click()))
+        .on_hover_text("点击切换目录");
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(response.rect.expand(4.0), 5.0, p.hover);
+    }
+    if response.clicked() {
+        on_click();
+    }
 }

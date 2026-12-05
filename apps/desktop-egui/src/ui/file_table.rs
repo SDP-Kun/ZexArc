@@ -118,118 +118,130 @@ pub fn show_file_table(
     let mut activated = None;
     let fixed_columns = 560.0;
     let name_width = (ui.available_width() - fixed_columns).max(180.0);
+    let sep_counter = std::cell::Cell::new(0);
 
-    TableBuilder::new(ui)
-        .resizable(true)
-        .striped(false)
-        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::initial(name_width).at_least(180.0).clip(true))
-        .column(Column::auto().at_least(84.0))
-        .column(Column::auto().at_least(84.0))
-        .column(Column::auto().at_least(104.0))
-        .column(Column::auto().at_least(116.0))
-        .header(28.0, |mut header| {
-            header.col(|ui| {
-                ui.add_space(26.0);
-                ui.label(RichText::new("名称").size(11.0).strong().color(p.text2));
-            });
-            header.col(|ui| {
-                right_label(ui, "大小", p.text2, 11.0);
-            });
-            header.col(|ui| {
-                right_label(ui, "压缩后", p.text2, 11.0);
-            });
-            header.col(|ui| {
-                right_label(ui, "压缩率", p.text2, 11.0);
-            });
-            header.col(|ui| {
-                right_label(ui, "修改时间", p.text2, 11.0);
-            });
-        })
-        .body(|body| {
-            body.rows(32.0, row_count, |mut row| {
-                let index = row.index();
+    ui.scope(|ui| {
+        // 表格主体不画列分隔线；表头由我们自己按列位置补画。
+        let visuals = ui.visuals_mut();
+        visuals.table.column_stroke = egui::Stroke::NONE;
+        visuals.table.resize_stroke = Some(egui::Stroke::new(1.0, Color32::TRANSPARENT));
 
-                // 第一行固定是「向上一层」。
-                if has_parent && index == 0 {
+        TableBuilder::new(ui)
+            .resizable(true)
+            .striped(false)
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(name_width).at_least(180.0).clip(true))
+            .column(Column::auto().at_least(84.0))
+            .column(Column::auto().at_least(84.0))
+            .column(Column::auto().at_least(104.0))
+            .column(Column::auto().at_least(116.0))
+            .header(28.0, |mut header| {
+                header.col(|ui| {
+                    ui.add_space(26.0);
+                    ui.label(RichText::new("名称").size(11.0).strong().color(p.text2));
+                    draw_header_separator(ui, &sep_counter, p.border);
+                });
+                header.col(|ui| {
+                    right_label(ui, "大小", p.text2, 11.0);
+                    draw_header_separator(ui, &sep_counter, p.border);
+                });
+                header.col(|ui| {
+                    right_label(ui, "压缩后", p.text2, 11.0);
+                    draw_header_separator(ui, &sep_counter, p.border);
+                });
+                header.col(|ui| {
+                    right_label(ui, "压缩率", p.text2, 11.0);
+                    draw_header_separator(ui, &sep_counter, p.border);
+                });
+                header.col(|ui| {
+                    right_label(ui, "修改时间", p.text2, 11.0);
+                });
+            })
+            .body(|body| {
+                body.rows(32.0, row_count, |mut row| {
+                    let index = row.index();
+
+                    // 第一行固定是「向上一层」。
+                    if has_parent && index == 0 {
+                        let (r0, _) = row.col(|ui| {
+                            ui.add_space(2.0);
+                            let (icon_rect, _) =
+                                ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
+                            icons::paint_folder(ui.painter(), icon_rect, p.text2);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("..").size(13.0).color(p.text));
+                        });
+                        let (r1, _) = row.col(|_| {});
+                        let (r2, _) = row.col(|_| {});
+                        let (r3, _) = row.col(|_| {});
+                        let (r4, _) = row.col(|_| {});
+                        let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
+                        if row_hit(&ctx, row_rect).1 {
+                            activated = Some(TableActivation::Up);
+                        }
+                        return;
+                    }
+
+                    let entry = &entries[index - usize::from(has_parent)];
+                    let is_selected = selected.as_deref() == Some(entry.path.as_str());
+                    row.set_selected(is_selected);
+
                     let (r0, _) = row.col(|ui| {
                         ui.add_space(2.0);
                         let (icon_rect, _) =
                             ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
-                        icons::paint_folder(ui.painter(), icon_rect, p.text2);
+                        if entry.is_dir {
+                            icons::paint_folder(ui.painter(), icon_rect, p.text2);
+                        } else {
+                            icons::paint_file(ui.painter(), icon_rect, p.text2);
+                        }
                         ui.add_space(6.0);
-                        ui.label(RichText::new("..").size(13.0).color(p.text));
+                        let name = display_name(entry.path.as_str());
+                        let name = if entry.is_dir {
+                            format!("{name}/")
+                        } else {
+                            name.to_owned()
+                        };
+                        let text = if entry.is_dir {
+                            RichText::new(name).size(13.0).strong().color(p.text)
+                        } else {
+                            RichText::new(name).size(13.0).color(p.text)
+                        };
+                        ui.label(text);
                     });
-                    let (r1, _) = row.col(|_| {});
-                    let (r2, _) = row.col(|_| {});
-                    let (r3, _) = row.col(|_| {});
-                    let (r4, _) = row.col(|_| {});
+                    let (r1, _) =
+                        row.col(|ui| right_label(ui, &format_bytes(entry.size), p.text2, 12.0));
+                    let (r2, _) = row
+                        .col(|ui| right_label(ui, &format_bytes(entry.compressed), p.text2, 12.0));
+                    let (r3, _) = row.col(|ui| ratio_cell(ui, entry, p.track, p.accent, p.text2));
+                    let (r4, _) = row.col(|ui| {
+                        right_label(
+                            ui,
+                            &entry
+                                .mtime
+                                .map(|seconds| format_timestamp(seconds, entry.mtime_kind))
+                                .unwrap_or_else(|| "—".to_owned()),
+                            p.text2,
+                            12.0,
+                        );
+                    });
+
                     let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
-                    if row_hit(&ctx, row_rect).1 {
-                        activated = Some(TableActivation::Up);
+                    let (clicked, double_clicked, context) = row_hit(&ctx, row_rect);
+                    if context {
+                        activated = Some(TableActivation::ContextMenu {
+                            path: entry.path.as_str().to_owned(),
+                        });
                     }
-                    return;
-                }
-
-                let entry = &entries[index - usize::from(has_parent)];
-                let is_selected = selected.as_deref() == Some(entry.path.as_str());
-                row.set_selected(is_selected);
-
-                let (r0, _) = row.col(|ui| {
-                    ui.add_space(2.0);
-                    let (icon_rect, _) =
-                        ui.allocate_exact_size(egui::vec2(15.0, 15.0), Sense::hover());
-                    if entry.is_dir {
-                        icons::paint_folder(ui.painter(), icon_rect, p.text2);
-                    } else {
-                        icons::paint_file(ui.painter(), icon_rect, p.text2);
+                    if clicked {
+                        *selected = Some(entry.path.as_str().to_owned());
                     }
-                    ui.add_space(6.0);
-                    let name = display_name(entry.path.as_str());
-                    let name = if entry.is_dir {
-                        format!("{name}/")
-                    } else {
-                        name.to_owned()
-                    };
-                    let text = if entry.is_dir {
-                        RichText::new(name).size(13.0).strong().color(p.text)
-                    } else {
-                        RichText::new(name).size(13.0).color(p.text)
-                    };
-                    ui.label(text);
+                    if double_clicked {
+                        activated = Some(TableActivation::Open(entry.path.as_str().to_owned()));
+                    }
                 });
-                let (r1, _) =
-                    row.col(|ui| right_label(ui, &format_bytes(entry.size), p.text2, 12.0));
-                let (r2, _) =
-                    row.col(|ui| right_label(ui, &format_bytes(entry.compressed), p.text2, 12.0));
-                let (r3, _) = row.col(|ui| ratio_cell(ui, entry, p.track, p.accent, p.text2));
-                let (r4, _) = row.col(|ui| {
-                    right_label(
-                        ui,
-                        &entry
-                            .mtime
-                            .map(|seconds| format_timestamp(seconds, entry.mtime_kind))
-                            .unwrap_or_else(|| "—".to_owned()),
-                        p.text2,
-                        12.0,
-                    );
-                });
-
-                let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
-                let (clicked, double_clicked, context) = row_hit(&ctx, row_rect);
-                if context {
-                    activated = Some(TableActivation::ContextMenu {
-                        path: entry.path.as_str().to_owned(),
-                    });
-                }
-                if clicked {
-                    *selected = Some(entry.path.as_str().to_owned());
-                }
-                if double_clicked {
-                    activated = Some(TableActivation::Open(entry.path.as_str().to_owned()));
-                }
             });
-        });
+    });
 
     activated
 }
@@ -238,6 +250,23 @@ fn right_label(ui: &mut egui::Ui, text: &str, color: Color32, size: f32) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         ui.label(RichText::new(text).size(size).color(color));
     });
+}
+
+/// 在表头单元格右侧补一条列分隔线；最后一列不画。
+fn draw_header_separator(ui: &mut egui::Ui, counter: &std::cell::Cell<usize>, border: Color32) {
+    let index = counter.get();
+    counter.set(index + 1);
+    if index >= 4 {
+        return;
+    }
+    let rect = ui.max_rect();
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.right(), rect.top()),
+            egui::pos2(rect.right(), rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, border),
+    );
 }
 
 /// 按行矩形和当前指针位置判断单击/双击/右键，不依赖单元格内的交互层级。
