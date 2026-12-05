@@ -533,17 +533,24 @@ impl ZexApp {
         self.shell_had_failure = false;
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
-        let total = if entries.is_none() {
-            Some(
+        let total = match &entries {
+            Some(selection) => {
+                let bytes = selection
+                    .iter()
+                    .map(|selected| {
+                        entry_total_bytes(&listing.entries, selected.trim_end_matches('/'))
+                    })
+                    .fold(0u64, u64::saturating_add);
+                (bytes > 0).then_some(bytes)
+            }
+            None => Some(
                 listing
                     .entries
                     .iter()
                     .filter(|entry| !entry.is_dir)
                     .filter_map(|entry| entry.size)
                     .sum(),
-            )
-        } else {
-            None
+            ),
         };
         self.extract = ExtractUiState {
             running: true,
