@@ -1403,6 +1403,15 @@ impl ZexApp {
                         confirmation.open_folder_after,
                     );
                 }
+                AskAction::OpenList => {
+                    let request = OpenRequest {
+                        path: ask.path,
+                        password: None,
+                        encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
+                    };
+                    self.open_request = Some(request.clone());
+                    let _ = self.command_tx.send(Command::OpenPath(request));
+                }
                 AskAction::Cancel => {}
                 AskAction::None => {
                     self.ask = Some(ask);

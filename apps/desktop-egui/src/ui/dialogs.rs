@@ -39,6 +39,7 @@ pub struct AskConfirmation {
 pub enum AskAction {
     None,
     Cancel,
+    OpenList,
     Confirm(AskConfirmation),
 }
 
@@ -49,7 +50,7 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
     let mut encoding = prompt.encoding;
     let mut open_folder_after = prompt.open_folder_after;
 
-    egui::Window::new("解压这个压缩包？")
+    egui::Window::new("如何处理这个压缩包？")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
@@ -83,6 +84,9 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
             ui.horizontal(|ui| {
                 if ui.button("取消").clicked() {
                     action = AskAction::Cancel;
+                }
+                if ui.button("进入列表").clicked() {
+                    action = AskAction::OpenList;
                 }
                 if ui.button("解压").clicked() {
                     action = AskAction::Confirm(AskConfirmation {
