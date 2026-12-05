@@ -4,6 +4,7 @@
 //! 暴露，供桌面壳与单元测试直接使用。
 
 pub mod archive;
+pub mod create_job;
 pub mod double_click;
 pub mod extract_job;
 pub mod open_cache;
