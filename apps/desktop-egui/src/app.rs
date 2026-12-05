@@ -264,6 +264,8 @@ impl ZexApp {
                     self.create.apply_done(&report);
                     self.cancel = None;
                     if append {
+                        // 重建后的归档统一写 UTF-8，清除旧编码覆盖后再重列。
+                        self.encoding_hint = None;
                         if let Some(listing) = &self.listing {
                             let path = listing.path.clone();
                             let _ = self.command_tx.send(Command::Relist { path });

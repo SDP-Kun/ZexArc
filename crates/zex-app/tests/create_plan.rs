@@ -75,6 +75,19 @@ fn empty_directory_is_included() {
     assert!(plans[0].is_dir);
 }
 
+#[test]
+fn regular_zexpart_file_is_not_silently_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("work");
+    fs::create_dir(&folder).unwrap();
+    fs::write(folder.join("notes.zexpart"), b"data").unwrap();
+
+    let plans = plan_entries(&source_roots(std::slice::from_ref(&folder)), &[]).unwrap();
+    assert!(plans
+        .iter()
+        .any(|plan| plan.archive_path == "work/notes.zexpart"));
+}
+
 #[cfg(windows)]
 #[test]
 fn invalid_utf16_name_is_rejected() {

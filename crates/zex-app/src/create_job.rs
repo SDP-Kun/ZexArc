@@ -15,9 +15,12 @@ use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
 use zex_core::progress::{CancelToken, NoopProgress};
 use zex_core::MtimeKind;
-use zex_formats::write::{create_writer, CompressionLevel, OutputFormat};
+use zex_formats::write::create_writer;
+pub use zex_formats::write::{CompressionLevel, OutputFormat};
 
-use crate::archive::{list_archive, open_reader_with_encoding, parse_encoding_slug, ArchiveListing};
+use crate::archive::{
+    list_archive, open_reader_with_encoding, parse_encoding_slug, ArchiveListing,
+};
 
 /// 一个源根。
 #[derive(Debug, Clone)]
@@ -127,10 +130,7 @@ pub(crate) fn plan_with_stats(
     }
 
     for entry in &entries {
-        let key = entry
-            .archive_path
-            .trim_end_matches('/')
-            .to_lowercase();
+        let key = entry.archive_path.trim_end_matches('/').to_lowercase();
         if seen.insert(key, entry.archive_path.clone()).is_some() {
             return Err(CreateError::DuplicateEntry(entry.archive_path.clone()));
         }
@@ -145,8 +145,8 @@ fn plan_root(
     entries: &mut Vec<EntryPlan>,
     skipped: &mut usize,
 ) -> Result<(), CreateError> {
-    let metadata =
-        fs::symlink_metadata(&root.path).map_err(|_| CreateError::SourceMissing(root.path.clone()))?;
+    let metadata = fs::symlink_metadata(&root.path)
+        .map_err(|_| CreateError::SourceMissing(root.path.clone()))?;
 
     if metadata.file_type().is_symlink() || (!metadata.is_dir() && !metadata.is_file()) {
         *skipped += 1;
@@ -165,8 +165,8 @@ fn plan_root(
 
     let mut stack = vec![(root.path.clone(), initial_rel)];
     while let Some((path, rel)) = stack.pop() {
-        let metadata = fs::symlink_metadata(&path)
-            .map_err(|_| CreateError::SourceMissing(path.clone()))?;
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|_| CreateError::SourceMissing(path.clone()))?;
         if metadata.file_type().is_symlink() {
             *skipped += 1;
             continue;
@@ -233,8 +233,7 @@ fn file_name(path: &Path) -> Result<String, CreateError> {
 }
 
 fn archive_path(rel: &str, path: &Path, is_dir: bool) -> Result<String, CreateError> {
-    let parsed =
-        ArcPath::parse(rel).map_err(|_| CreateError::InvalidName(path.to_path_buf()))?;
+    let parsed = ArcPath::parse(rel).map_err(|_| CreateError::InvalidName(path.to_path_buf()))?;
     if is_dir {
         Ok(format!("{}/", parsed.as_str()))
     } else {
@@ -243,12 +242,6 @@ fn archive_path(rel: &str, path: &Path, is_dir: bool) -> Result<String, CreateEr
 }
 
 fn is_excluded(path: &Path, exclude: &[PathBuf]) -> bool {
-    if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("zexpart"))
-    {
-        return true;
-    }
     exclude.iter().any(|candidate| candidate == path)
 }
 
@@ -273,26 +266,23 @@ pub fn run_create(
     let is_append = request.append_to.is_some();
     let target = request.append_to.as_deref().unwrap_or(&request.output);
     if !format_matches(target, request.format) {
-        return Err(CreateError::UnsupportedFormat(
-            target.display().to_string(),
-        ));
+        return Err(CreateError::UnsupportedFormat(target.display().to_string()));
     }
     if !is_append && !request.overwrite && target.exists() {
         return Err(CreateError::OutputExists);
     }
 
+    let temp = temp_path(target)?;
+    let exclude = [target.to_path_buf(), temp.clone()];
     let (plans, skipped_symlinks, _append_guard) = if let Some(archive) = &request.append_to {
-        let (plans, skipped, guard) = prepare_append(archive, request, progress, cancel)?;
+        let (plans, skipped, guard) = prepare_append(archive, request, &exclude, cancel)?;
         (plans, skipped, Some(guard))
     } else {
-        let exclude = [target.to_path_buf()];
-        let (plans, skipped) =
-            plan_with_stats(&source_roots(&request.sources), &exclude)?;
+        let (plans, skipped) = plan_with_stats(&source_roots(&request.sources), &exclude)?;
         (plans, skipped, None)
     };
 
     let total = plans.iter().map(|plan| plan.size).sum::<u64>();
-    let temp = temp_path(target)?;
 
     let result = write_archive(
         &temp,
@@ -340,7 +330,7 @@ fn format_from_path(path: &Path) -> Option<OutputFormat> {
 fn prepare_append(
     archive: &Path,
     request: &CreateRequest,
-    progress: &mut dyn FnMut(CreateProgress),
+    exclude: &[PathBuf],
     cancel: &CancelToken,
 ) -> Result<(Vec<EntryPlan>, usize, TempDirGuard), CreateError> {
     if !archive.is_file() {
@@ -360,18 +350,14 @@ fn prepare_append(
 
     let temp_dir = create_temp_dir()?;
     let guard = TempDirGuard(temp_dir.clone());
-    progress(CreateProgress {
-        processed: 0,
-        total: 0,
-        current: "正在读取旧归档…".to_owned(),
-    });
-    extract_old(archive, &listing, &temp_dir, request.encoding.as_deref(), cancel)?;
-    let (plans, skipped) = plan_append(
-        &temp_dir,
+    extract_old(
+        archive,
         &listing,
-        &request.sources,
-        std::slice::from_ref(&request.output),
+        &temp_dir,
+        request.encoding.as_deref(),
+        cancel,
     )?;
+    let (plans, skipped) = plan_append(&temp_dir, &listing, &request.sources, exclude)?;
     Ok((plans, skipped, guard))
 }
 
@@ -427,8 +413,7 @@ fn plan_append(
         path: temp_dir.to_path_buf(),
         include_root: false,
     };
-    let (mut old_plans, skipped_old) =
-        plan_with_stats(std::slice::from_ref(&old_root), exclude)?;
+    let (mut old_plans, skipped_old) = plan_with_stats(std::slice::from_ref(&old_root), exclude)?;
     let old_meta: HashMap<String, (Option<i64>, MtimeKind)> = listing
         .entries
         .iter()
@@ -517,7 +502,8 @@ fn write_archive(
     progress: &mut dyn FnMut(CreateProgress),
     cancel: &CancelToken,
 ) -> Result<(), CreateError> {
-    let mut writer = create_writer(temp, format, level).map_err(|error| map_archive(error, cancel))?;
+    let mut writer =
+        create_writer(temp, format, level).map_err(|error| map_archive(error, cancel))?;
     let mut processed = 0u64;
     let mut last_emit = Instant::now();
     let mut last_bytes = 0u64;
@@ -613,9 +599,7 @@ fn map_archive(error: ArchiveError, cancel: &CancelToken) -> CreateError {
     match error.kind {
         ErrorKind::Unsupported => CreateError::UnsupportedFormat(error.detail),
         ErrorKind::LimitExceeded => CreateError::LimitExceeded(error.detail),
-        ErrorKind::PasswordRequired | ErrorKind::WrongPassword => {
-            CreateError::EncryptedAppend
-        }
+        ErrorKind::PasswordRequired | ErrorKind::WrongPassword => CreateError::EncryptedAppend,
         _ => CreateError::Io(error.detail),
     }
 }
