@@ -146,6 +146,7 @@ pub struct ZexApp {
     last_extract_dest: Option<PathBuf>,
     close_confirm: bool,
     allow_close: bool,
+    startup_ask: bool,
     dark: bool,
 }
 
@@ -154,6 +155,7 @@ impl ZexApp {
         cc: &eframe::CreationContext<'_>,
         forward_rx: Receiver<String>,
         initial: Option<ShellCommand>,
+        startup_ask: bool,
     ) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
         let _ = FORWARD_CTX.set(cc.egui_ctx.clone());
@@ -179,7 +181,21 @@ impl ZexApp {
             initial.as_ref(),
             Some(ShellCommand::ExtractHere(_) | ShellCommand::ExtractTo(_))
         );
-        let shell_queue = initial.into_iter().collect();
+        let startup_ask =
+            startup_ask && matches!(initial.as_ref(), Some(ShellCommand::Activate(_)));
+        let ask = if startup_ask {
+            match initial.as_ref() {
+                Some(ShellCommand::Activate(path)) => Some(ask_state_for(path, &settings)),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let shell_queue = if startup_ask {
+            VecDeque::new()
+        } else {
+            initial.into_iter().collect()
+        };
 
         Self {
             view_mode: settings.default_view_mode,
@@ -196,7 +212,7 @@ impl ZexApp {
             extract: ExtractUiState::default(),
             cancel: None,
             password: None,
-            ask: None,
+            ask,
             open_request: None,
             open_password: None,
             entry_open: None,
@@ -222,6 +238,7 @@ impl ZexApp {
             last_extract_dest: None,
             close_confirm: false,
             allow_close: false,
+            startup_ask,
             dark,
         }
     }
@@ -510,22 +527,7 @@ impl ZexApp {
                 }
             }
             DoubleClickAction::Ask => {
-                let archive_path = PathBuf::from(path);
-                let here_dest = archive_path
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .to_path_buf();
-                let folder_dest = here_dest.join(archive_stem(&archive_path));
-                self.ask = Some(AskState {
-                    path: archive_path,
-                    here_dest,
-                    folder_dest,
-                    conflict: decision.conflict,
-                    encoding: decision.encoding,
-                    open_folder_after: decision.open_folder_after,
-                    choice: None,
-                    remember: true,
-                });
+                self.ask = Some(ask_state_for(Path::new(&path), &self.settings));
             }
             DoubleClickAction::None => {}
         }
@@ -1035,6 +1037,18 @@ impl ZexApp {
         }
     }
 
+    /// 询问框选完后再把主窗口放大到正常尺寸。
+    fn reveal_main_window(&mut self, ctx: &egui::Context) {
+        if !self.startup_ask {
+            return;
+        }
+        self.startup_ask = false;
+        ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(
+            860.0, 520.0,
+        )));
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 640.0)));
+    }
+
     /// 勾选「记住」后，把本次选择写回打开压缩包时的默认动作。
     fn remember_double_click(&mut self, action: DoubleClickAction) {
         self.settings.double_click.default_action = action;
@@ -1433,6 +1447,7 @@ impl ZexApp {
             };
             match show_ask_prompt(ctx, &mut prompt) {
                 AskAction::Confirm(confirmation) => {
+                    self.reveal_main_window(ctx);
                     if prompt.remember {
                         let action = match confirmation.choice {
                             AskChoice::ExtractHere => DoubleClickAction::ExtractHere,
@@ -1452,11 +1467,16 @@ impl ZexApp {
                         confirmation.open_folder_after,
                     );
                 }
-                AskAction::OpenList | AskAction::Cancel => {
+                AskAction::OpenList => {
+                    self.reveal_main_window(ctx);
                     if prompt.remember {
                         self.remember_double_click(DoubleClickAction::Open);
                     }
                     self.open_ask_archive(ask.path);
+                }
+                AskAction::Cancel => {
+                    // 取消不保存这次选择，直接退出当前实例。
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 AskAction::None => {
                     ask.conflict = prompt.conflict;
@@ -1494,6 +1514,13 @@ impl ZexApp {
             apply_theme(ui.ctx(), self.settings.theme);
         }
         let p = palette(ui.ctx());
+
+        // 「先询问」启动时只显示询问框，不先画主界面。
+        if self.startup_ask {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
+            self.show_overlays(ui.ctx());
+            return;
+        }
 
         while let Ok(message) = self.forward_rx.try_recv() {
             if message == zex_app::SHOW_SENTINEL {
@@ -2067,6 +2094,25 @@ fn selection_for_extract(
         Some(vec![entry_selection(entries, path)])
     } else {
         None
+    }
+}
+
+fn ask_state_for(path: &Path, settings: &Settings) -> AskState {
+    let decision = resolve_double_click(&settings.double_click, path, None);
+    let here_dest = path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let folder_dest = here_dest.join(archive_stem(path));
+    AskState {
+        path: path.to_path_buf(),
+        here_dest,
+        folder_dest,
+        conflict: decision.conflict,
+        encoding: decision.encoding,
+        open_folder_after: decision.open_folder_after,
+        choice: None,
+        remember: true,
     }
 }
 

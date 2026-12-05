@@ -79,14 +79,15 @@ fn main() -> eframe::Result {
             .map(|path| ShellCommand::Activate(PathBuf::from(path)))
     };
 
-    // 「什么都不做」要在创建窗口前就退出，不能留下一个空主窗口。
-    if let Some(ShellCommand::Activate(path)) = &initial {
-        let settings = zex_app::load_settings(&zex_app::settings_path());
-        let decision = zex_app::resolve_double_click(&settings.double_click, path, None);
-        if decision.action == zex_app::DoubleClickAction::None {
-            return Ok(());
+    // 「先询问」启动时直接显示小询问窗，不先创建主界面。
+    let startup_ask = match &initial {
+        Some(ShellCommand::Activate(path)) => {
+            let settings = zex_app::load_settings(&zex_app::settings_path());
+            zex_app::resolve_double_click(&settings.double_click, path, None).action
+                == zex_app::DoubleClickAction::Ask
         }
-    }
+        _ => false,
+    };
 
     let (forward_tx, forward_rx) = std::sync::mpsc::channel();
     let instance = if new_window {
@@ -123,10 +124,15 @@ fn main() -> eframe::Result {
         }
     };
 
+    let (inner_size, min_size) = if startup_ask {
+        ([480.0, 560.0], [480.0, 560.0])
+    } else {
+        ([1000.0, 640.0], [860.0, 520.0])
+    };
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("ZexArch")
-        .with_inner_size([1000.0, 640.0])
-        .with_min_inner_size([860.0, 520.0])
+        .with_inner_size(inner_size)
+        .with_min_inner_size(min_size)
         .with_decorations(false);
     if let Some(icon) = window_icon() {
         viewport = viewport.with_icon(std::sync::Arc::new(icon));
@@ -140,7 +146,14 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "ZexArch",
         options,
-        Box::new(move |cc| Ok(Box::new(app::ZexApp::new(cc, forward_rx, initial)))),
+        Box::new(move |cc| {
+            Ok(Box::new(app::ZexApp::new(
+                cc,
+                forward_rx,
+                initial,
+                startup_ask,
+            )))
+        }),
     )
 }
 

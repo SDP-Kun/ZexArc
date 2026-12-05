@@ -188,7 +188,12 @@ pub fn load_settings(path: &Path) -> Settings {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Settings::default();
     };
-    normalize(&value).unwrap_or_default()
+    let mut settings = normalize(&value).unwrap_or_default();
+    // 旧配置里的「什么都不做」已移除，按「先询问」处理。
+    if settings.double_click.default_action == DoubleClickAction::None {
+        settings.double_click.default_action = DoubleClickAction::Ask;
+    }
+    settings
 }
 
 /// 写入设置；先写同目录临时文件，再替换目标。

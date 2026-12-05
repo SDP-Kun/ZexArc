@@ -44,6 +44,12 @@ pub fn resolve_double_click(
         .and_then(|key| settings.overrides.get(&key))
         .map(|over| over.action)
         .unwrap_or(settings.default_action);
+    // 旧配置里的 `none` 不再可选，升级后按「先询问」处理。
+    let action = if action == DoubleClickAction::None {
+        DoubleClickAction::Ask
+    } else {
+        action
+    };
 
     let shared = DoubleClickDecision {
         action,
@@ -270,6 +276,16 @@ mod tests {
 
         assert_eq!(decision.action, DoubleClickAction::ExtractHere);
         assert_eq!(decision.dest, Some(PathBuf::from(r"C:\a")));
+    }
+
+    #[test]
+    fn legacy_none_action_is_treated_as_ask() {
+        let settings = settings_with(DoubleClickAction::None);
+
+        let decision = resolve_double_click(&settings, Path::new(r"C:\a\sample.zip"), None);
+
+        assert_eq!(decision.action, DoubleClickAction::Ask);
+        assert!(decision.dest.is_some());
     }
 
     #[test]

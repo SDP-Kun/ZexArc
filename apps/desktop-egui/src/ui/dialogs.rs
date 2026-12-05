@@ -69,7 +69,7 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
             ui.label(&prompt.archive);
 
             if prompt.choice.is_none() {
-                ui.label("选择处理方式；取消会直接打开列表，不会留下空窗口。");
+                ui.label("选择处理方式；取消会退出方寸，且不保存这次选择。");
                 ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
                 ui.add_space(8.0);
                 if ui
@@ -91,7 +91,7 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction
                     prompt.choice = Some(AskChoice::ExtractToFolder);
                 }
                 if ui
-                    .add_sized([400.0, 30.0], egui::Button::new("取消（打开列表）"))
+                    .add_sized([400.0, 30.0], egui::Button::new("取消"))
                     .clicked()
                 {
                     action = AskAction::Cancel;

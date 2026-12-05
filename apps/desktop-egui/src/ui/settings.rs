@@ -218,7 +218,6 @@ fn double_click_section(
                     t(language, Key::DoubleClickExtractToFolder),
                 ),
                 (DoubleClickAction::Ask, t(language, Key::DoubleClickAsk)),
-                (DoubleClickAction::None, t(language, Key::DoubleClickNone)),
             ],
             None,
             |value| {
