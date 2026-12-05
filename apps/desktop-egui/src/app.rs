@@ -4,10 +4,11 @@ use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use zex_app::edit_job::{validate_rename, EditOperation, EditRequest};
 use zex_app::{
     is_executable_entry, is_supported_archive, load_settings, resolve_double_click, save_settings,
-    settings_path, ArchiveListing, ConflictSetting, DoubleClickAction, EncodingSetting,
-    LanguageSetting, Settings, ShellCommand, ViewMode,
+    settings_path, ArchiveListing, CompressionLevel, ConflictSetting, DoubleClickAction,
+    EncodingSetting, LanguageSetting, Settings, ShellCommand, ViewMode,
 };
 use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
@@ -25,12 +26,14 @@ use crate::ui::compress_dialog::{
 };
 use crate::ui::context_menu::show_context_menu;
 use crate::ui::dialogs::{
-    show_ask_prompt, show_entry_password, show_open_executable, show_open_password,
-    show_password_prompt, AskAction, AskPrompt, EntryPasswordAction, EntryPasswordPrompt,
-    OpenExecutableAction, OpenExecutablePrompt, OpenPasswordAction, OpenPasswordPrompt,
-    PasswordAction, PasswordPrompt,
+    show_ask_prompt, show_delete_confirm, show_entry_password, show_open_executable,
+    show_open_password, show_password_prompt, show_rename_prompt, AskAction, AskPrompt,
+    DeleteAction, EntryPasswordAction, EntryPasswordPrompt, OpenExecutableAction,
+    OpenExecutablePrompt, OpenPasswordAction, OpenPasswordPrompt, PasswordAction, PasswordPrompt,
+    RenameAction, RenamePrompt,
 };
 use crate::ui::file_table::{parent_dir, show_file_table, TableActivation};
+use crate::ui::format_bytes;
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
 use crate::ui::progress::{
     show_create_progress, show_progress, CreateProgressAction, CreateUiState, ExtractUiState,
@@ -62,6 +65,29 @@ struct ContextMenuState {
     position: egui::Pos2,
 }
 
+/// 原地编辑的进度状态。
+#[derive(Default)]
+struct EditUiState {
+    done: bool,
+    entries: usize,
+    current: String,
+    processed: u64,
+    total: u64,
+}
+
+impl EditUiState {
+    fn fraction(&self) -> f32 {
+        if self.done {
+            return 1.0;
+        }
+        if self.total > 0 {
+            (self.processed as f32 / self.total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
 pub struct ZexApp {
     settings: Settings,
     listing: Option<ArchiveListing>,
@@ -83,6 +109,9 @@ pub struct ZexApp {
     entry_open: Option<OpenExecutablePrompt>,
     entry_password: Option<EntryPasswordPrompt>,
     context_menu: Option<ContextMenuState>,
+    rename_prompt: Option<RenamePrompt>,
+    delete_confirm: Option<String>,
+    edit: Option<EditUiState>,
     extract_open_folder: bool,
     encoding_hint: Option<String>,
     compress: Option<CompressState>,
@@ -149,6 +178,9 @@ impl ZexApp {
             entry_open: None,
             entry_password: None,
             context_menu: None,
+            rename_prompt: None,
+            delete_confirm: None,
+            edit: None,
             extract_open_folder: false,
             encoding_hint: None,
             compress: None,
@@ -334,6 +366,45 @@ impl ZexApp {
                     self.create = CreateUiState::default();
                     self.cancel = None;
                     self.shell_queue.clear();
+                }
+                Event::EditProgress(progress) => {
+                    if let Some(edit) = self.edit.as_mut() {
+                        edit.current = progress.current;
+                        edit.processed = progress.processed;
+                        edit.total = progress.total;
+                    }
+                }
+                Event::EditDone(report) => {
+                    self.edit = Some(EditUiState {
+                        done: true,
+                        entries: report.entries,
+                        processed: report.bytes,
+                        total: report.bytes,
+                        ..EditUiState::default()
+                    });
+                    self.cancel = None;
+                    self.selected = None;
+                    self.error = None;
+                    // 重建后的归档统一写 UTF-8，重新打开时不能沿用旧编码。
+                    self.encoding_hint = None;
+                    let request = OpenRequest {
+                        path: report.output,
+                        password: None,
+                        encoding: None,
+                    };
+                    self.open_request = Some(request.clone());
+                    let _ = self.command_tx.send(Command::OpenPath(request));
+                }
+                Event::EditFailed(error) => {
+                    self.edit = None;
+                    self.cancel = None;
+                    if error != zex_app::CreateError::Cancelled {
+                        let message = edit_error_text(self.settings.language, &error);
+                        self.error = Some(format!(
+                            "{}{message}",
+                            t(self.settings.language, Key::EditFailed)
+                        ));
+                    }
                 }
                 Event::Refreshed(listing) => {
                     let keep_dir = !self.current_dir.is_empty()
@@ -711,6 +782,61 @@ impl ZexApp {
         let _ = self.command_tx.send(Command::OpenEntry(request));
     }
 
+    /// 检查当前归档能否原地编辑；不能时写入本地化原因。
+    fn edit_ready(&mut self) -> Option<(PathBuf, zex_app::OutputFormat)> {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return None;
+        }
+        let listing = self.listing.as_ref()?;
+        let archive = listing.path.clone();
+        let encrypted = listing.entries.iter().any(|entry| entry.encrypted);
+        if encrypted {
+            self.error = Some(t(self.settings.language, Key::EditEncrypted).to_owned());
+            return None;
+        }
+        let Some(format) = format_for_archive(&archive) else {
+            self.error = Some(t(self.settings.language, Key::EditUnsupported).to_owned());
+            return None;
+        };
+        Some((archive, format))
+    }
+
+    fn begin_rename(&mut self, from: String) {
+        if from.is_empty() || self.edit_ready().is_none() {
+            return;
+        }
+        self.rename_prompt = Some(RenamePrompt {
+            to: from.clone(),
+            from,
+            error: None,
+        });
+    }
+
+    fn begin_delete(&mut self, path: String) {
+        if path.is_empty() || self.edit_ready().is_none() {
+            return;
+        }
+        self.delete_confirm = Some(path);
+    }
+
+    fn start_edit(&mut self, operation: EditOperation) {
+        let Some((archive, format)) = self.edit_ready() else {
+            return;
+        };
+        let request = EditRequest {
+            archive,
+            format,
+            level: CompressionLevel::Normal,
+            encoding: self.encoding_hint.clone(),
+            operation,
+        };
+        let cancel = CancelToken::new();
+        self.cancel = Some(cancel.clone());
+        self.edit = Some(EditUiState::default());
+        let _ = self.command_tx.send(Command::Edit { request, cancel });
+    }
+
     /// 双击条目：嵌套压缩包开新窗口，可执行文件先确认，普通文件直接打开。
     fn handle_entry_activation(&mut self, path: String) {
         if is_supported_archive(Path::new(&path)) {
@@ -757,6 +883,85 @@ impl ZexApp {
                 let _ = save_settings(&settings_path(), &self.settings);
             } else if cancel {
                 self.pending_shell_disable = false;
+            }
+        }
+
+        if let Some(edit) = &self.edit {
+            let language = self.settings.language;
+            let mut cancel = false;
+            let mut dismiss = false;
+            egui::Window::new(t(
+                language,
+                if edit.done {
+                    Key::EditDone
+                } else {
+                    Key::EditRunning
+                },
+            ))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_min_width(380.0);
+                if edit.done {
+                    ui.label(format!("{}: {}", t(language, Key::Entries), edit.entries));
+                } else {
+                    ui.label(if edit.current.is_empty() {
+                        t(language, Key::CompressPreparing)
+                    } else {
+                        edit.current.as_str()
+                    });
+                }
+                ui.add(egui::ProgressBar::new(edit.fraction()).show_percentage());
+                if edit.total > 0 {
+                    ui.label(format!(
+                        "{} / {}",
+                        format_bytes(Some(edit.processed)),
+                        format_bytes(Some(edit.total))
+                    ));
+                }
+                if edit.done {
+                    if ui.button(t(language, Key::Close)).clicked() {
+                        dismiss = true;
+                    }
+                } else if ui.button(t(language, Key::Cancel)).clicked() {
+                    cancel = true;
+                }
+            });
+            if dismiss {
+                self.edit = None;
+            }
+            if cancel {
+                if let Some(token) = &self.cancel {
+                    token.cancel();
+                }
+            }
+        }
+
+        if let Some(mut prompt) = self.rename_prompt.take() {
+            match show_rename_prompt(ctx, &mut prompt, self.settings.language) {
+                RenameAction::Submit => match validate_rename(&prompt.from, &prompt.to) {
+                    Ok(to) => self.start_edit(EditOperation::Rename {
+                        from: prompt.from.clone(),
+                        to,
+                    }),
+                    Err(error) => {
+                        prompt.error = Some(error);
+                        self.rename_prompt = Some(prompt);
+                    }
+                },
+                RenameAction::Cancel => {}
+                RenameAction::None => self.rename_prompt = Some(prompt),
+            }
+        }
+
+        if let Some(path) = self.delete_confirm.take() {
+            match show_delete_confirm(ctx, &path, self.settings.language) {
+                DeleteAction::Confirm => {
+                    self.start_edit(EditOperation::Delete { paths: vec![path] })
+                }
+                DeleteAction::Cancel => {}
+                DeleteAction::None => self.delete_confirm = Some(path),
             }
         }
 
@@ -1036,6 +1241,30 @@ impl ZexApp {
                 .listing
                 .as_ref()
                 .is_some_and(|listing| format_for_archive(&listing.path).is_some());
+        let encrypted = self
+            .listing
+            .as_ref()
+            .is_some_and(|listing| listing.entries.iter().any(|entry| entry.encrypted));
+        let can_edit = self.cancel.is_none()
+            && !encrypted
+            && self
+                .listing
+                .as_ref()
+                .is_some_and(|listing| format_for_archive(&listing.path).is_some());
+        let has_selection = self.selected.is_some();
+        let edit_tooltip = if self.listing.is_none() {
+            None
+        } else if self.cancel.is_some() {
+            Some(t(self.settings.language, Key::CompressBusy))
+        } else if encrypted {
+            Some(t(self.settings.language, Key::EditEncrypted))
+        } else if !can_edit {
+            Some(t(self.settings.language, Key::EditUnsupported))
+        } else if !has_selection {
+            Some(t(self.settings.language, Key::EditSelectFirst))
+        } else {
+            None
+        };
         let header_state = HeaderState {
             brand,
             language: self.settings.language,
@@ -1043,6 +1272,9 @@ impl ZexApp {
             can_open: true,
             can_extract: self.listing.is_some() && self.cancel.is_none(),
             can_append,
+            can_edit,
+            has_selection,
+            edit_tooltip,
         };
 
         egui::Panel::bottom("zx-status")
@@ -1114,6 +1346,16 @@ impl ZexApp {
             HeaderAction::Extract => self.start_extract_dialog(None),
             HeaderAction::Compress => self.open_new_dialog(Vec::new()),
             HeaderAction::AddToArchive => self.open_append_dialog(Vec::new()),
+            HeaderAction::Rename => {
+                if let Some(path) = self.selected.clone() {
+                    self.begin_rename(path);
+                }
+            }
+            HeaderAction::Delete => {
+                if let Some(path) = self.selected.clone() {
+                    self.begin_delete(path);
+                }
+            }
             HeaderAction::Minimize => {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -1256,27 +1498,33 @@ impl ZexApp {
                         .any(|entry| entry.path.as_str() == menu.path && entry.is_dir)
                 })
                 .unwrap_or(false);
-            let items: Vec<(&str, usize)> = if entry_is_dir {
-                vec![("解压到…", 0)]
+            let language = self.settings.language;
+            let mut items: Vec<(&str, usize)> = if entry_is_dir {
+                vec![(t(language, Key::Extract), 0)]
             } else {
-                vec![("打开", 0), ("解压到…", 1)]
+                vec![(t(language, Key::Open), 0), (t(language, Key::Extract), 1)]
             };
+            let edit_base = items.len();
+            items.push((t(language, Key::Rename), edit_base));
+            items.push((t(language, Key::Delete), edit_base + 1));
+
             if let Some(chosen) = show_context_menu(ui.ctx(), menu.position, &items) {
                 self.context_menu = None;
-                match chosen {
-                    0 if entry_is_dir => {
-                        self.start_extract_dialog(Some(vec![format!("{}/", menu.path)]));
-                    }
-                    0 => self.handle_entry_activation(menu.path.clone()),
-                    1 => {
-                        let selection = if entry_is_dir {
-                            vec![format!("{}/", menu.path)]
-                        } else {
-                            vec![menu.path.clone()]
-                        };
-                        self.start_extract_dialog(Some(selection));
-                    }
-                    _ => {}
+                if chosen == edit_base {
+                    self.begin_rename(menu.path.clone());
+                } else if chosen == edit_base + 1 {
+                    self.begin_delete(menu.path.clone());
+                } else if chosen == 0 && entry_is_dir {
+                    self.start_extract_dialog(Some(vec![format!("{}/", menu.path)]));
+                } else if chosen == 0 {
+                    self.handle_entry_activation(menu.path.clone());
+                } else if chosen == 1 {
+                    let selection = if entry_is_dir {
+                        vec![format!("{}/", menu.path)]
+                    } else {
+                        vec![menu.path.clone()]
+                    };
+                    self.start_extract_dialog(Some(selection));
                 }
             }
         }
@@ -1429,6 +1677,19 @@ fn archive_stem(path: &Path) -> String {
         .and_then(|stem| stem.to_str())
         .unwrap_or("archive")
         .to_owned()
+}
+
+/// 编辑错误中格式与加密两类需要比「追加」更准确的文案。
+fn edit_error_text(language: LanguageSetting, error: &zex_app::CreateError) -> String {
+    match error {
+        zex_app::CreateError::UnsupportedFormat(_) => t(language, Key::EditUnsupported).to_owned(),
+        zex_app::CreateError::EncryptedAppend => t(language, Key::EditEncrypted).to_owned(),
+        zex_app::CreateError::DuplicateEntry(name) => {
+            format!("{}{name}", t(language, Key::EditDuplicate))
+        }
+        zex_app::CreateError::InvalidName(_) => t(language, Key::EditInvalidPath).to_owned(),
+        _ => error_text(language, error),
+    }
 }
 
 fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {

@@ -169,6 +169,7 @@ pub fn format_extension(format: OutputFormat) -> &'static str {
     match format {
         OutputFormat::Zip => ".zip",
         OutputFormat::TarGz => ".tar.gz",
+        OutputFormat::Tar => ".tar",
         OutputFormat::SevenZ => ".7z",
     }
 }
@@ -182,6 +183,8 @@ pub fn format_for_archive(path: &Path) -> Option<OutputFormat> {
         Some(OutputFormat::Zip)
     } else if name.ends_with(".7z") {
         Some(OutputFormat::SevenZ)
+    } else if name.ends_with(".tar") {
+        Some(OutputFormat::Tar)
     } else {
         None
     }
@@ -316,6 +319,7 @@ pub fn show_compress_dialog(ctx: &egui::Context, state: &mut CompressState) -> C
                 ui.horizontal(|ui| {
                     format_choice(ui, &p, "ZIP", OutputFormat::Zip, state);
                     format_choice(ui, &p, "TAR.GZ", OutputFormat::TarGz, state);
+                    format_choice(ui, &p, "TAR", OutputFormat::Tar, state);
                     format_choice(ui, &p, "7Z", OutputFormat::SevenZ, state);
                 });
             }
@@ -481,6 +485,10 @@ mod tests {
         assert_eq!(
             format_for_archive(Path::new("a.7z")),
             Some(OutputFormat::SevenZ)
+        );
+        assert_eq!(
+            format_for_archive(Path::new("a.tar")),
+            Some(OutputFormat::Tar)
         );
         assert_eq!(format_for_archive(Path::new("a.rar")), None);
     }

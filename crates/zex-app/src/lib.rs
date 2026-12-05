@@ -6,6 +6,7 @@
 pub mod archive;
 pub mod create_job;
 pub mod double_click;
+pub mod edit_job;
 pub mod extract_job;
 pub mod open_cache;
 pub mod settings;

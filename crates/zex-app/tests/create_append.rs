@@ -50,9 +50,10 @@ fn append_keeps_old_entries_and_adds_new() {
 }
 
 #[test]
-fn append_works_for_tar_gz_and_7z() {
+fn append_works_for_tar_family_and_7z() {
     for (format, extension) in [
         (OutputFormat::TarGz, "tar.gz"),
+        (OutputFormat::Tar, "tar"),
         (OutputFormat::SevenZ, "7z"),
     ] {
         let dir = tempfile::tempdir().unwrap();

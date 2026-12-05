@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
 use zex_app::create_job::{run_create, CreateError, CreateProgress, CreateReport, CreateRequest};
+use zex_app::edit_job::{run_edit, EditReport, EditRequest};
 pub use zex_app::ExtractRequest;
 use zex_app::{
     cleanup_create_cache, cleanup_open_cache, extract_entry_to, list_archive, run_extract,
@@ -72,6 +73,10 @@ pub enum Command {
         request: CreateRequest,
         cancel: CancelToken,
     },
+    Edit {
+        request: EditRequest,
+        cancel: CancelToken,
+    },
     Relist {
         path: PathBuf,
     },
@@ -101,6 +106,9 @@ pub enum Event {
     CreateDone(CreateReport),
     CreateFailed(CreateError),
     CreateCancelled,
+    EditProgress(CreateProgress),
+    EditDone(EditReport),
+    EditFailed(CreateError),
     Refreshed(ArchiveListing),
     RelistFailed(String),
 }
@@ -192,6 +200,9 @@ pub fn spawn_worker(rx: Receiver<Command>, tx: Sender<Event>, ctx: egui::Context
                 }
                 Command::Create { request, cancel } => {
                     run_create_job(&tx, &ctx, request, cancel);
+                }
+                Command::Edit { request, cancel } => {
+                    run_edit_job(&tx, &ctx, request, cancel);
                 }
                 Command::Relist { path } => {
                     let event = match list_archive(&path, None, None) {
@@ -383,6 +394,30 @@ fn run_create_job(
         Ok(report) => Event::CreateDone(report),
         Err(CreateError::Cancelled) => Event::CreateCancelled,
         Err(error) => Event::CreateFailed(error),
+    };
+    let _ = tx.send(event);
+    ctx.request_repaint();
+}
+
+fn run_edit_job(
+    tx: &Sender<Event>,
+    ctx: &egui::Context,
+    request: EditRequest,
+    cancel: CancelToken,
+) {
+    let progress_tx = tx.clone();
+    let result = run_edit(
+        &request,
+        &mut |progress| {
+            let _ = progress_tx.send(Event::EditProgress(progress));
+            ctx.request_repaint();
+        },
+        &cancel,
+    );
+
+    let event = match result {
+        Ok(report) => Event::EditDone(report),
+        Err(error) => Event::EditFailed(error),
     };
     let _ = tx.send(event);
     ctx.request_repaint();

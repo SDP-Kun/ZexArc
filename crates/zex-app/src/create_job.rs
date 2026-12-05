@@ -342,7 +342,7 @@ fn format_matches(path: &Path, format: OutputFormat) -> bool {
     format_from_path(path) == Some(format)
 }
 
-fn format_from_path(path: &Path) -> Option<OutputFormat> {
+pub(crate) fn format_from_path(path: &Path) -> Option<OutputFormat> {
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
     if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Some(OutputFormat::TarGz)
@@ -350,6 +350,8 @@ fn format_from_path(path: &Path) -> Option<OutputFormat> {
         Some(OutputFormat::Zip)
     } else if name.ends_with(".7z") {
         Some(OutputFormat::SevenZ)
+    } else if name.ends_with(".tar") {
+        Some(OutputFormat::Tar)
     } else {
         None
     }
@@ -389,7 +391,7 @@ fn prepare_append(
     Ok((plans, skipped, guard))
 }
 
-fn extract_old(
+pub(crate) fn extract_old(
     archive: &Path,
     listing: &ArchiveListing,
     dest: &Path,
@@ -492,7 +494,7 @@ fn is_shadowed(old: &EntryPlan, new: &HashMap<String, bool>) -> bool {
     false
 }
 
-struct TempDirGuard(PathBuf);
+pub(crate) struct TempDirGuard(pub(crate) PathBuf);
 
 impl Drop for TempDirGuard {
     fn drop(&mut self) {
@@ -500,7 +502,7 @@ impl Drop for TempDirGuard {
     }
 }
 
-fn create_temp_dir() -> Result<PathBuf, CreateError> {
+pub(crate) fn create_temp_dir() -> Result<PathBuf, CreateError> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
@@ -513,7 +515,7 @@ fn create_temp_dir() -> Result<PathBuf, CreateError> {
     Ok(path)
 }
 
-fn temp_path(output: &Path) -> Result<PathBuf, CreateError> {
+pub(crate) fn temp_path(output: &Path) -> Result<PathBuf, CreateError> {
     let name = output
         .file_name()
         .and_then(|name| name.to_str())
@@ -521,7 +523,7 @@ fn temp_path(output: &Path) -> Result<PathBuf, CreateError> {
     Ok(output.with_file_name(format!("{name}.zexpart")))
 }
 
-fn write_archive(
+pub(crate) fn write_archive(
     temp: &Path,
     format: OutputFormat,
     level: CompressionLevel,
@@ -620,7 +622,7 @@ impl Read for ProgressReader<'_> {
     }
 }
 
-fn map_archive(error: ArchiveError, cancel: &CancelToken) -> CreateError {
+pub(crate) fn map_archive(error: ArchiveError, cancel: &CancelToken) -> CreateError {
     if cancel.is_cancelled() || error.kind == ErrorKind::Cancelled {
         return CreateError::Cancelled;
     }
@@ -656,7 +658,7 @@ fn cleanup_create_cache_in(root: &Path, max_age: Duration) {
 }
 
 #[cfg(windows)]
-fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
+pub(crate) fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
@@ -679,7 +681,7 @@ fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
 }
 
 #[cfg(not(windows))]
-fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
+pub(crate) fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
     fs::rename(temp, target).map_err(|error| CreateError::Io(error.to_string()))
 }
 

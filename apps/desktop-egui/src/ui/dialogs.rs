@@ -1,7 +1,8 @@
 //! 密码输入、右键动作确认与可执行文件运行确认对话框。
 
-use zex_app::{ConflictSetting, EncodingSetting, ExtractRequest};
+use zex_app::{ConflictSetting, EncodingSetting, ExtractRequest, LanguageSetting};
 
+use crate::i18n::{t, Key};
 use crate::jobs::{EntryOpenRequest, OpenRequest};
 
 /// 等待用户输入密码的解压请求。
@@ -271,6 +272,99 @@ pub fn show_entry_password(
                 }
                 if ui.button("继续").clicked() {
                     action = EntryPasswordAction::Submit(prompt.input.clone());
+                }
+            });
+        });
+
+    action
+}
+
+/// 重命名条目的输入状态。
+pub struct RenamePrompt {
+    pub from: String,
+    pub to: String,
+    pub error: Option<String>,
+}
+
+/// 重命名窗口的动作。
+pub enum RenameAction {
+    None,
+    Cancel,
+    Submit,
+}
+
+/// 画出重命名窗口；`to` 可在窗口内直接编辑。
+pub fn show_rename_prompt(
+    ctx: &egui::Context,
+    prompt: &mut RenamePrompt,
+    language: LanguageSetting,
+) -> RenameAction {
+    let mut action = RenameAction::None;
+
+    egui::Window::new(t(language, Key::RenameTitle))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(420.0);
+            ui.label(&prompt.from);
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut prompt.to)
+                    .desired_width(390.0)
+                    .hint_text(t(language, Key::RenameHint)),
+            );
+            response.request_focus();
+            if response.changed() {
+                prompt.error = None;
+            }
+            if let Some(error) = &prompt.error {
+                ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
+            }
+
+            let submitted =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                if ui.button(t(language, Key::Cancel)).clicked() {
+                    action = RenameAction::Cancel;
+                }
+                if ui.button(t(language, Key::Rename)).clicked() || submitted {
+                    action = RenameAction::Submit;
+                }
+            });
+        });
+
+    action
+}
+
+/// 删除条目的确认动作。
+pub enum DeleteAction {
+    None,
+    Cancel,
+    Confirm,
+}
+
+/// 画出删除确认窗口。
+pub fn show_delete_confirm(
+    ctx: &egui::Context,
+    entry: &str,
+    language: LanguageSetting,
+) -> DeleteAction {
+    let mut action = DeleteAction::None;
+
+    egui::Window::new(t(language, Key::Delete))
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(400.0);
+            ui.label(t(language, Key::DeleteConfirm));
+            ui.label(egui::RichText::new(entry).strong());
+            ui.horizontal(|ui| {
+                if ui.button(t(language, Key::Cancel)).clicked() {
+                    action = DeleteAction::Cancel;
+                }
+                if ui.button(t(language, Key::Delete)).clicked() {
+                    action = DeleteAction::Confirm;
                 }
             });
         });

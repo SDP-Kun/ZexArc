@@ -57,6 +57,19 @@ pub enum Key {
     ProjectLink,
     Compress,
     Add,
+    Rename,
+    Delete,
+    RenameTitle,
+    RenameHint,
+    DeleteConfirm,
+    EditRunning,
+    EditDone,
+    EditFailed,
+    EditUnsupported,
+    EditEncrypted,
+    EditSelectFirst,
+    EditDuplicate,
+    EditInvalidPath,
     CreateArchive,
     AddToArchiveTitle,
     Sources,
@@ -173,6 +186,19 @@ fn zh(key: Key) -> &'static str {
         Key::ProjectLink => "在 GitHub 上查看",
         Key::Compress => "压缩",
         Key::Add => "添加",
+        Key::Rename => "重命名",
+        Key::Delete => "删除",
+        Key::RenameTitle => "重命名条目",
+        Key::RenameHint => "新名称（相对归档根目录）",
+        Key::DeleteConfirm => "确定删除这个条目吗？压缩包会重建，失败时原包保持不变。",
+        Key::EditRunning => "正在编辑压缩包",
+        Key::EditDone => "编辑完成",
+        Key::EditFailed => "编辑失败：",
+        Key::EditUnsupported => "此格式不支持编辑。",
+        Key::EditEncrypted => "加密压缩包不支持编辑。",
+        Key::EditSelectFirst => "请先在列表中选择一个条目。",
+        Key::EditDuplicate => "目标名称已存在：",
+        Key::EditInvalidPath => "条目名称无效。",
         Key::CreateArchive => "新建压缩包",
         Key::AddToArchiveTitle => "添加到压缩包",
         Key::Sources => "源文件",
@@ -282,6 +308,21 @@ fn en(key: Key) -> &'static str {
         Key::ProjectLink => "View on GitHub",
         Key::Compress => "Compress",
         Key::Add => "Add",
+        Key::Rename => "Rename",
+        Key::Delete => "Delete",
+        Key::RenameTitle => "Rename entry",
+        Key::RenameHint => "New name (relative to the archive root)",
+        Key::DeleteConfirm => {
+            "Delete this entry? The archive will be rebuilt; the original is kept if the edit fails."
+        }
+        Key::EditRunning => "Editing archive",
+        Key::EditDone => "Edit complete",
+        Key::EditFailed => "Edit failed: ",
+        Key::EditUnsupported => "This format cannot be edited.",
+        Key::EditEncrypted => "Encrypted archives cannot be edited.",
+        Key::EditSelectFirst => "Select an entry in the list first.",
+        Key::EditDuplicate => "Target name already exists: ",
+        Key::EditInvalidPath => "Invalid entry name.",
         Key::CreateArchive => "New archive",
         Key::AddToArchiveTitle => "Add to archive",
         Key::Sources => "Sources",
@@ -357,6 +398,28 @@ mod tests {
             Key::DefaultEncodingHint,
             Key::DestinationHint,
             Key::ProjectLink,
+        ] {
+            assert!(!t(LanguageSetting::ZhCn, key).is_empty());
+            assert!(!t(LanguageSetting::En, key).is_empty());
+        }
+    }
+
+    #[test]
+    fn edit_labels_are_translated() {
+        for key in [
+            Key::Rename,
+            Key::Delete,
+            Key::RenameTitle,
+            Key::RenameHint,
+            Key::DeleteConfirm,
+            Key::EditRunning,
+            Key::EditDone,
+            Key::EditFailed,
+            Key::EditUnsupported,
+            Key::EditEncrypted,
+            Key::EditSelectFirst,
+            Key::EditDuplicate,
+            Key::EditInvalidPath,
         ] {
             assert!(!t(LanguageSetting::ZhCn, key).is_empty());
             assert!(!t(LanguageSetting::En, key).is_empty());

@@ -15,6 +15,8 @@ pub enum HeaderAction {
     Extract,
     Compress,
     AddToArchive,
+    Rename,
+    Delete,
     Minimize,
     Maximize,
     Close,
@@ -28,6 +30,10 @@ pub struct HeaderState<'a> {
     pub can_open: bool,
     pub can_extract: bool,
     pub can_append: bool,
+    /// 当前归档支持原地编辑（ZIP / 7z / TAR.GZ / TAR 且未加密、无任务）。
+    pub can_edit: bool,
+    pub has_selection: bool,
+    pub edit_tooltip: Option<&'a str>,
 }
 
 /// 画出合并行并返回用户动作。
@@ -73,6 +79,19 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
                 action = HeaderAction::AddToArchive;
             } else if !state.can_append {
                 append.on_hover_text(t(state.language, Key::AppendUnsupported));
+            }
+            let edit_enabled = state.can_edit && state.has_selection;
+            let rename = zx_button(ui, &p, t(state.language, Key::Rename), false, edit_enabled);
+            if rename.clicked() {
+                action = HeaderAction::Rename;
+            } else if let Some(tooltip) = state.edit_tooltip {
+                rename.on_hover_text(tooltip);
+            }
+            let delete = zx_button(ui, &p, t(state.language, Key::Delete), false, edit_enabled);
+            if delete.clicked() {
+                action = HeaderAction::Delete;
+            } else if let Some(tooltip) = state.edit_tooltip {
+                delete.on_hover_text(tooltip);
             }
 
             if let Some(name) = state.archive_name {
