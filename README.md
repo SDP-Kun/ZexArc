@@ -2,19 +2,14 @@
 
 免费、开源、界面好看的桌面压缩工具。Windows 首发，核心引擎保持平台无关。
 
-> **截图占位**：主界面（浅色主题、虚拟化文件列表、工具栏）。正式截图待补，建议存放在 `docs/assets/` 并在本段替换为图片。
-
 ## 状态
 
-P0 基础阶段已完成：可以打开 ZIP / TAR、浏览包内文件、解压到指定目录，支持实时进度、取消、覆盖 / 跳过冲突策略、中文文件名编码探测，以及浅色 / 深色 / 跟随系统主题和中英文切换。
+当前为 **0.1.0 预发布**（Windows x64）。P0 / P1 已完成，P2 已覆盖压缩写入、原地编辑、拖出、资源管理器集成和多窗口。
 
-P1 已完成格式扩展：新增压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz` / `.tar.zst`）、单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`）、7z 与只读 RAR / RAR5；文件名编码探测同样覆盖这些格式。
-
-P1.4 加入双击处理器：在资源管理器里双击压缩包，按设置执行动作，第二次双击把路径交给已运行的实例，不再起第二个进程。
-
-P2 加入压缩写入：新建 ZIP / TAR.GZ / 7z，支持快速 / 标准 / 最大三档压缩级别、进度与取消；打开归档后可把文件或文件夹追加到当前包，追加采用「重建 + 原子替换」，失败或取消不会破坏原文件。
-
-P2 继续补齐原地编辑与拖出：打开 ZIP / 7z / TAR.GZ / TAR 后可删除或重命名条目，同样走「重建 + 原子替换」；条目可拖到状态栏解压到归档目录，也可直接拖到资源管理器/桌面。
+- P0：打开 ZIP / TAR、浏览包内文件、解压到指定目录，实时进度、取消、覆盖 / 跳过冲突策略、中文文件名编码探测、浅色 / 深色 / 跟随系统主题与中英文切换。
+- P1：压缩 TAR（`.tar.gz` / `.tar.bz2` / `.tar.xz` / `.tar.zst`）、单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`）、7z、只读 RAR / RAR5 与加密归档读取。
+- P2：新建 ZIP / TAR.GZ / 7z、向当前归档追加、删除 / 重命名条目、拖出解压、资源管理器右键菜单、文件关联、独立询问窗与任务窗、多窗口。
+- 安装包：绿色 zip 与按用户 MSI（不需要管理员）。
 
 这是早期版本，格式覆盖面还很窄；完整路线图见[设计文档](docs/superpowers/specs/2026-12-02-zex-arc-design.md)。
 
@@ -24,12 +19,13 @@ P2 继续补齐原地编辑与拖出：打开 ZIP / 7z / TAR.GZ / TAR 后可删�
 - **大包不卡**：文件列表虚拟滚动；解压在 Rust 侧执行，进度通过事件实时回传
 - **中文名不乱码**：优先读取 UTF-8 标志位，缺失时自动探测 GBK / Big5 / Shift-JIS / CP437，界面里也可手动指定文件名编码、随时换一个重试。手动指定对 ZIP / TAR / RAR 与压缩 TAR（`.tar.gz` 等）是按原始文件名字节重解码，选对编码就能真正修复乱码；7z 与单文件压缩（`.gz` / `.bz2` / `.xz` / `.zst`）没有原始名字节，只有尽力而为的重解，名字可能仍不对甚至被改坏——以列表实际显示为准，不对就换一种编码
 - **路径安全**：拒绝 `..`、绝对路径和 Windows 保留名，避免解压穿越
-- **双击即用**：双击压缩包按设置执行——打开列表 / 解压到当前文件夹 / 解压到独立文件夹 / 先询问 / 忽略；目标路径支持 `{archive_dir}`、`{archive_name}`、`{archive_stem}`、`{user_downloads}` 模板，也可按扩展名单独覆盖
-- **多窗口**：双击或从右键菜单打开另一个压缩包会新开一个窗口，可并排查看/操作多个归档；不带文件参数启动时仍会聚焦已运行实例。外壳解压/压缩任务继续走单实例队列，避免多个窗口同时写盘
+- **双击即用**：双击压缩包按设置执行——打开列表 / 解压到当前文件夹 / 解压到独立文件夹 / 先询问。选「先询问」时会先弹独立小窗，让你直接选择打开列表、两种解压方式或取消；取消会退出本次实例且不保存选择。目标路径支持 `{archive_dir}`、`{archive_name}`、`{archive_stem}`、`{user_downloads}` 模板，也可按扩展名单独覆盖
+- **多窗口**：双击或从右键菜单打开另一个压缩包会新开一个窗口，可并排查看/操作多个归档；不带文件参数启动时仍会聚焦已运行实例
 - **压缩与追加**：工具栏「压缩」新建 ZIP / TAR.GZ / 7z；打开归档后「添加」或把文件拖进窗口即可追加，原条目保留，过程可取消
 - **原地编辑**：打开 ZIP / 7z / TAR.GZ / TAR 后可删除或重命名条目；先写临时包再原子替换，失败或取消不会破坏原包；RAR 与加密归档只读
 - **拖出即解压**：把条目拖到状态栏「解压到当前文件夹」区域，或直接拖到资源管理器/桌面；拖动多选时逐条处理
-- **任务浮窗**：解压/压缩成功 3 秒后自动关闭（鼠标悬停暂停），失败保留并可重试、查看日志；有任务运行时关闭主窗口会先确认
+- **独立任务窗**：从资源管理器或双击发起的解压 / 压缩只开一个独立小任务窗，不占用主列表；解压成功 3 秒后自动关闭（鼠标悬停暂停），失败保留并可重试；主窗口里主动发起的任务仍使用浮层
+- **可靠写入**：压缩、追加、编辑都先写临时包再原子替换，失败或取消不会破坏原文件
 - **取消即停**：取消后清理未完成的输出，不留下半截文件
 - **双主题、双语**：浅色 / 深色 / 跟随系统，中文 / English，切换即时生效
 - **系统集成**：资源管理器右键菜单（打开 / 解压到当前或独立文件夹 / 压缩 / 添加到压缩包，支持多选）、文件关联（`OpenWithProgids`）、设置页开关；全部写在 HKCU，不需要管理员。Win11 顶层现代菜单通过可选的 MSIX sparse package 提供，签名接入 SignPath（审核中）
@@ -78,27 +74,24 @@ cargo run -p zex-arch-egui
 
 ### 构建绿色版
 
-```bash
-cargo build --release -p zex-arch-egui
+```powershell
+cargo build --release -p zex-arch-egui -p zex-shell-win
+powershell -File scripts/package-green.ps1
 ```
 
-构建 MSI（按用户安装，不需要管理员）：
+产物是 `target\green\ZexArch-0.1.0-win-x64.zip`，包含主程序、右键菜单 DLL、README 与许可文件。
+
+### 构建 MSI
+
+需要先生成绿色版，然后：
 
 ```powershell
 powershell -File scripts/package-msi.ps1
 ```
 
-产物是 `target/green/ZexArch-0.1.0-x64.msi`。
+脚本在缺少 WiX 时会通过 `dotnet tool` 安装 WiX Toolset 5（需要 .NET SDK）。产物是 `target\green\ZexArch-0.1.0-x64.msi`，按用户安装到 `%LOCALAPPDATA%\Programs\ZexArch`，不需要管理员。
 
-绿色版产物是 `target/release/zex-arch-egui.exe`。发布时把它与以下文件放在同一目录并压缩：
-
-- `THIRD-PARTY-NOTICES.md`
-- `THIRD-PARTY-LICENSES.txt`（由 `Cargo.lock` 中全部 crates 的许可证文本生成）
-- `LICENSE-MIT`
-- `LICENSE-APACHE`
-- `THIRD-PARTY-NOTICES/unrar-rs-LICENSE.txt`
-
-绿色版不写注册表，也不注册文件关联。
+绿色版默认不写注册表；在设置 →「系统集成」开启右键菜单 / 文件关联后才会写入 HKCU。可用 `ZexArch.exe --uninstall-shell` 或设置页「取消全部集成」清理。
 
 ## 测试
 
@@ -114,12 +107,17 @@ CI 定义在 `.github/workflows/ci.yml`：
 - `msrv`：Windows 上安装 Rust 1.100.1，运行 `cargo +1.100.1 check --workspace`
 - `rust-linux`：`cargo test -p zex-core -p zex-formats`，保证核心库不依赖 Windows
 
+发布工作流见 `.github/workflows/release.yml`：构建绿色包和 MSI，按需调用 SignPath 签名。
+
 ## 仓库结构
 
 - `crates/zex-core` — 平台无关的核心：领域类型、路径安全、编码探测、解压管线、取消与进度
 - `crates/zex-formats` — 格式适配器（ZIP、TAR、tar.* 压缩链、gz/bz2/xz/zst、7z、只读 RAR）
 - `crates/zex-app` — 无 UI 依赖的应用服务层：列表、解压任务、设置、双击决策、单实例
 - `apps/desktop-egui` — egui / eframe 桌面壳
+- `crates/zex-shell-win` — Windows 资源管理器右键菜单 COM 组件
+- `packaging/msi` — WiX MSI 安装包定义
+- `scripts/` — 绿色版 / MSI 打包与 Shell 安装脚本
 - `tools/icon-gen` — SVG 到 PNG / ICO 的图标生成器
 - `docs/` — 设计文档与实施计划
 
