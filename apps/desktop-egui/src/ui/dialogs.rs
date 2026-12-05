@@ -38,6 +38,8 @@ pub struct AskPrompt {
     pub choice: Option<AskChoice>,
     /// 勾选后把本次选择写回「打开压缩包时」设置，不再重复询问。
     pub remember: bool,
+    /// 启动询问窗是否已经居中到屏幕。
+    pub centered: bool,
 }
 
 /// 「先询问」确认后的参数。
@@ -164,7 +166,19 @@ pub fn show_ask_startup(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskActio
                 .inner_margin(egui::Margin::same(18))
                 .show(ui, |ui| {
                     ui.set_width(400.0);
-                    ui.heading("如何处理这个压缩包？");
+                    let (drag_rect, drag) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 28.0),
+                        egui::Sense::drag(),
+                    );
+                    let drag = drag.on_hover_cursor(egui::CursorIcon::Move);
+                    ui.painter().text(
+                        egui::pos2(drag_rect.left(), drag_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        "如何处理这个压缩包？",
+                        egui::FontId::proportional(20.0),
+                        ui.visuals().strong_text_color(),
+                    );
+                    crate::ui::header::begin_window_drag(&drag);
                     ui.add_space(6.0);
                     show_ask_body(ui, prompt, &mut action);
                     content_height = ui.min_rect().height();
@@ -177,6 +191,16 @@ pub fn show_ask_startup(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskActio
     if (desired - current).abs() > 2.0 {
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(436.0, desired)));
         ctx.request_repaint();
+    }
+    if !prompt.centered {
+        if let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) {
+            let position = ((monitor - egui::vec2(436.0, desired)) / 2.0).max(egui::Vec2::ZERO);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                position.x, position.y,
+            )));
+            prompt.centered = true;
+            ctx.request_repaint();
+        }
     }
     action
 }

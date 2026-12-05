@@ -61,6 +61,7 @@ struct AskState {
     open_folder_after: bool,
     choice: Option<AskChoice>,
     remember: bool,
+    centered: bool,
 }
 
 /// 右键菜单状态：条目路径与屏幕坐标。
@@ -1047,6 +1048,12 @@ impl ZexApp {
             860.0, 520.0,
         )));
         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 640.0)));
+        if let Some(monitor) = ctx.input(|input| input.viewport().monitor_size) {
+            let position = ((monitor - egui::vec2(1000.0, 640.0)) / 2.0).max(egui::Vec2::ZERO);
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(egui::pos2(
+                position.x, position.y,
+            )));
+        }
     }
 
     /// 勾选「记住」后，把本次选择写回打开压缩包时的默认动作。
@@ -1444,6 +1451,7 @@ impl ZexApp {
                 open_folder_after: ask.open_folder_after,
                 choice: ask.choice,
                 remember: ask.remember,
+                centered: ask.centered,
             };
             let action = if self.startup_ask {
                 show_ask_startup(ctx, &mut prompt)
@@ -1489,6 +1497,7 @@ impl ZexApp {
                     ask.open_folder_after = prompt.open_folder_after;
                     ask.choice = prompt.choice;
                     ask.remember = prompt.remember;
+                    ask.centered = prompt.centered;
                     self.ask = Some(ask);
                 }
             }
@@ -2117,6 +2126,7 @@ fn ask_state_for(path: &Path, settings: &Settings) -> AskState {
         open_folder_after: decision.open_folder_after,
         choice: None,
         remember: true,
+        centered: false,
     }
 }
 

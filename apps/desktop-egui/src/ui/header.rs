@@ -128,7 +128,7 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
 }
 
 /// 无边框窗口的原生拖动：释放鼠标捕获后发送 `WM_NCLBUTTONDOWN` + `HTCAPTION`。
-fn begin_window_drag(response: &egui::Response) {
+pub(crate) fn begin_window_drag(response: &egui::Response) {
     if !response.drag_started() {
         return;
     }
