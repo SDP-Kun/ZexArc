@@ -85,6 +85,8 @@ pub fn entries_in_dir(entries: &[Entry], dir: &str) -> Vec<Entry> {
 pub enum TableActivation {
     Open(String),
     Up,
+    /// 开始拖动某个条目，payload 是该条目的归档内路径。
+    DragStarted(String),
     /// 右键菜单：光标下的条目路径。
     ContextMenu {
         path: String,
@@ -119,6 +121,7 @@ pub fn show_file_table(
     let fixed_columns = 560.0;
     let name_width = (ui.available_width() - fixed_columns).max(180.0);
     let sep_counter = std::cell::Cell::new(0);
+    let mut drag_rows: Vec<(String, egui::Rect)> = Vec::new();
 
     ui.scope(|ui| {
         // 表格主体不画列分隔线；表头由我们自己按列位置补画。
@@ -227,6 +230,7 @@ pub fn show_file_table(
                     });
 
                     let row_rect = r0.union(r1).union(r2).union(r3).union(r4);
+                    drag_rows.push((entry.path.as_str().to_owned(), row_rect));
                     let (clicked, double_clicked, context) = row_hit(&ctx, row_rect);
                     if context {
                         activated = Some(TableActivation::ContextMenu {
@@ -242,6 +246,21 @@ pub fn show_file_table(
                 });
             });
     });
+
+    // 表格绘制完成后再登记整行拖拽，避免 TableBuilder 的可变借用冲突。
+    for (path, rect) in drag_rows {
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("zx-file-row", path.as_str())),
+                Sense::click_and_drag(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Grab);
+        response.dnd_set_drag_payload(path.clone());
+        if response.drag_started() {
+            activated = Some(TableActivation::DragStarted(path));
+        }
+    }
 
     activated
 }
@@ -392,5 +411,51 @@ mod tests {
     fn shows_only_the_entry_name() {
         assert_eq!(display_name("docs/a.txt"), "a.txt");
         assert_eq!(display_name("readme.txt"), "readme.txt");
+    }
+
+    #[test]
+    fn dragging_a_row_reports_drag_started_and_sets_payload() {
+        let entries = vec![entry("a.txt", false)];
+        let ctx = egui::Context::default();
+        let mut selected = None;
+        let mut frame = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut activation = None;
+            let output = ctx.run_ui(input, |ui| {
+                activation = show_file_table(ui, &entries, "", &mut selected);
+            });
+            output.drop_without_applying_deltas();
+            activation
+        };
+
+        frame(Vec::new());
+        frame(Vec::new());
+        let start = egui::pos2(200.0, 50.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        let activation = frame(vec![egui::Event::PointerMoved(
+            start + egui::vec2(40.0, 0.0),
+        )]);
+
+        assert!(matches!(
+            activation,
+            Some(TableActivation::DragStarted(path)) if path == "a.txt"
+        ));
+        assert_eq!(
+            egui::DragAndDrop::payload::<String>(&ctx).as_deref(),
+            Some(&"a.txt".to_owned())
+        );
     }
 }

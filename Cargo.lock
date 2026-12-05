@@ -3570,9 +3570,12 @@ dependencies = [
  "rfd",
  "tempfile",
  "time",
+ "windows",
+ "windows-core",
  "windows-sys 0.61.2",
  "zex-app",
  "zex-core",
+ "zip",
 ]
 
 [[package]]

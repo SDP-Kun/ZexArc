@@ -17,6 +17,8 @@ pub struct StatusOutcome {
     pub changed: bool,
     /// 用户从编码菜单里选了新编码，需要以该编码重开当前归档。
     pub reopen_encoding: Option<EncodingSetting>,
+    /// 用户把文件表条目拖进「解压到当前文件夹」投放区。
+    pub drop_entries: Option<Vec<String>>,
 }
 
 /// 画出状态栏。
@@ -33,6 +35,7 @@ pub fn show_status_bar(
         open_settings: false,
         changed: false,
         reopen_encoding: None,
+        drop_entries: None,
     };
 
     ui.allocate_ui_with_layout(
@@ -64,6 +67,29 @@ pub fn show_status_bar(
                     .size(11.5)
                     .color(p.text2),
             );
+
+            if archive_open {
+                ui.add_space(10.0);
+                let dragging = egui::DragAndDrop::has_payload_of_type::<String>(ui.ctx());
+                let frame = egui::Frame::default()
+                    .fill(if dragging { p.accent_soft } else { p.hover })
+                    .stroke(Stroke::new(1.0, if dragging { p.accent } else { p.border }))
+                    .corner_radius(5)
+                    .inner_margin(egui::Margin::symmetric(8, 2));
+                let (inner, payload) = ui.dnd_drop_zone::<String, _>(frame, |ui| {
+                    ui.label(
+                        RichText::new(t(settings.language, Key::DropExtractHere))
+                            .size(11.5)
+                            .color(if dragging { p.accent } else { p.text2 }),
+                    );
+                });
+                inner
+                    .response
+                    .on_hover_text(t(settings.language, Key::DropExtractHint));
+                if let Some(path) = payload {
+                    outcome.drop_entries = Some(vec![(*path).clone()]);
+                }
+            }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let label = match encoding_hint {
@@ -214,4 +240,75 @@ fn segment(ui: &mut egui::Ui, border: Color32, contents: impl FnOnce(&mut egui::
             ui.spacing_mut().button_padding = egui::vec2(6.0, 1.0);
             ui.horizontal(contents);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
+    use zex_core::{ArcPath, Entry, MtimeKind};
+
+    use super::*;
+
+    fn entry(path: &str) -> Entry {
+        Entry {
+            path: ArcPath::parse(path).unwrap(),
+            size: Some(4),
+            compressed: None,
+            mtime: None,
+            mtime_kind: MtimeKind::Unix,
+            is_dir: false,
+            encrypted: false,
+        }
+    }
+
+    #[test]
+    fn dropping_an_entry_on_the_status_bar_returns_it() {
+        let entries = vec![entry("a.txt")];
+        let ctx = egui::Context::default();
+        let mut settings = Settings::default();
+        let mut view_mode = ViewMode::Browser;
+        let mut frame = |events: Vec<Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 400.0))),
+                events,
+                ..Default::default()
+            };
+            egui::DragAndDrop::set_payload(&ctx, "a.txt".to_owned());
+            let mut dropped = None;
+            let output = ctx.run_ui(input, |ui| {
+                egui::Panel::bottom("status")
+                    .exact_size(36.0)
+                    .show(ui, |ui| {
+                        dropped = show_status_bar(
+                            ui,
+                            &entries,
+                            None,
+                            true,
+                            &mut view_mode,
+                            &mut settings,
+                        )
+                        .drop_entries;
+                    });
+            });
+            output.drop_without_applying_deltas();
+            dropped
+        };
+
+        // 布局受字体度量影响；沿状态栏扫描，找到接受投放的位置。
+        for x in (100..=800).step_by(10) {
+            let pos = egui::pos2(x as f32, 382.0);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)]);
+            if let Some(paths) = frame(vec![Event::PointerMoved(pos), button(false)]) {
+                assert_eq!(paths, vec!["a.txt".to_owned()]);
+                return;
+            }
+        }
+        panic!("status bar drop zone never received the payload");
+    }
 }
