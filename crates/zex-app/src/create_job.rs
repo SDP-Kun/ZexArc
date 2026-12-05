@@ -7,13 +7,17 @@ use std::fs;
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use zex_core::error::{ArchiveError, ErrorKind};
+use zex_core::extract::{extract, ConflictPolicy, ExtractOptions};
+use zex_core::limits::Limits;
 use zex_core::path::ArcPath;
-use zex_core::progress::CancelToken;
+use zex_core::progress::{CancelToken, NoopProgress};
 use zex_core::MtimeKind;
 use zex_formats::write::{create_writer, CompressionLevel, OutputFormat};
+
+use crate::archive::{list_archive, open_reader_with_encoding, parse_encoding_slug, ArchiveListing};
 
 /// 一个源根。
 #[derive(Debug, Clone)]
@@ -265,26 +269,30 @@ pub fn run_create(
     if request.sources.is_empty() {
         return Err(CreateError::NoSources);
     }
-    if request.append_to.is_some() {
+
+    let is_append = request.append_to.is_some();
+    let target = request.append_to.as_deref().unwrap_or(&request.output);
+    if !format_matches(target, request.format) {
         return Err(CreateError::UnsupportedFormat(
-            "append is not implemented yet".to_owned(),
+            target.display().to_string(),
         ));
     }
-    if !format_matches(&request.output, request.format) {
-        return Err(CreateError::UnsupportedFormat(
-            request.output.display().to_string(),
-        ));
-    }
-    if !request.overwrite && request.output.exists() {
+    if !is_append && !request.overwrite && target.exists() {
         return Err(CreateError::OutputExists);
     }
 
-    let (plans, skipped_symlinks) = plan_with_stats(
-        &source_roots(&request.sources),
-        std::slice::from_ref(&request.output),
-    )?;
+    let (plans, skipped_symlinks, _append_guard) = if let Some(archive) = &request.append_to {
+        let (plans, skipped, guard) = prepare_append(archive, request, progress, cancel)?;
+        (plans, skipped, Some(guard))
+    } else {
+        let exclude = [target.to_path_buf()];
+        let (plans, skipped) =
+            plan_with_stats(&source_roots(&request.sources), &exclude)?;
+        (plans, skipped, None)
+    };
+
     let total = plans.iter().map(|plan| plan.size).sum::<u64>();
-    let temp = temp_path(&request.output)?;
+    let temp = temp_path(target)?;
 
     let result = write_archive(
         &temp,
@@ -296,7 +304,7 @@ pub fn run_create(
         cancel,
     );
     let result = match result {
-        Ok(()) => atomic_replace(&temp, &request.output),
+        Ok(()) => atomic_replace(&temp, target),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -305,7 +313,7 @@ pub fn run_create(
     }
 
     Ok(CreateReport {
-        output: request.output.clone(),
+        output: target.to_path_buf(),
         entries: plans.len(),
         bytes: total,
         skipped_symlinks,
@@ -313,16 +321,183 @@ pub fn run_create(
 }
 
 fn format_matches(path: &Path, format: OutputFormat) -> bool {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match format {
-        OutputFormat::Zip => name.ends_with(".zip"),
-        OutputFormat::TarGz => name.ends_with(".tar.gz"),
-        OutputFormat::SevenZ => name.ends_with(".7z"),
+    format_from_path(path) == Some(format)
+}
+
+fn format_from_path(path: &Path) -> Option<OutputFormat> {
+    let name = path.file_name()?.to_str()?.to_ascii_lowercase();
+    if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Some(OutputFormat::TarGz)
+    } else if name.ends_with(".zip") {
+        Some(OutputFormat::Zip)
+    } else if name.ends_with(".7z") {
+        Some(OutputFormat::SevenZ)
+    } else {
+        None
     }
+}
+
+fn prepare_append(
+    archive: &Path,
+    request: &CreateRequest,
+    progress: &mut dyn FnMut(CreateProgress),
+    cancel: &CancelToken,
+) -> Result<(Vec<EntryPlan>, usize, TempDirGuard), CreateError> {
+    if !archive.is_file() {
+        return Err(CreateError::SourceMissing(archive.to_path_buf()));
+    }
+    if format_from_path(archive) != Some(request.format) {
+        return Err(CreateError::UnsupportedFormat(
+            archive.display().to_string(),
+        ));
+    }
+
+    let listing = list_archive(archive, None, request.encoding.as_deref())
+        .map_err(|error| map_archive(error, cancel))?;
+    if listing.entries.iter().any(|entry| entry.encrypted) {
+        return Err(CreateError::EncryptedAppend);
+    }
+
+    let temp_dir = create_temp_dir()?;
+    let guard = TempDirGuard(temp_dir.clone());
+    progress(CreateProgress {
+        processed: 0,
+        total: 0,
+        current: "正在读取旧归档…".to_owned(),
+    });
+    extract_old(archive, &listing, &temp_dir, request.encoding.as_deref(), cancel)?;
+    let (plans, skipped) = plan_append(
+        &temp_dir,
+        &listing,
+        &request.sources,
+        std::slice::from_ref(&request.output),
+    )?;
+    Ok((plans, skipped, guard))
+}
+
+fn extract_old(
+    archive: &Path,
+    listing: &ArchiveListing,
+    dest: &Path,
+    encoding: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<(), CreateError> {
+    let hint = parse_encoding_slug(encoding).map_err(|error| map_archive(error, cancel))?;
+    let mut reader = open_reader_with_encoding(archive, None, hint)
+        .map_err(|error| map_archive(error, cancel))?;
+    let old_bytes = listing
+        .entries
+        .iter()
+        .filter_map(|entry| entry.size)
+        .sum::<u64>();
+    let default = Limits::default();
+    let limits = Limits {
+        max_total_bytes: old_bytes
+            .saturating_add(1 << 30)
+            .max(default.max_total_bytes),
+        max_ratio: default.max_ratio,
+        max_entries: (listing.entries.len() + 1024).max(default.max_entries),
+    };
+    let options = ExtractOptions {
+        dest: dest.to_path_buf(),
+        conflict: ConflictPolicy::Overwrite,
+        password: None,
+        limits,
+        preserve_mtime: false,
+        encoding: hint,
+    };
+    extract(
+        reader.as_mut(),
+        &listing.entries,
+        &options,
+        &NoopProgress,
+        cancel,
+    )
+    .map_err(|error| map_archive(error, cancel))?;
+    Ok(())
+}
+
+fn plan_append(
+    temp_dir: &Path,
+    listing: &ArchiveListing,
+    sources: &[PathBuf],
+    exclude: &[PathBuf],
+) -> Result<(Vec<EntryPlan>, usize), CreateError> {
+    let old_root = SourceRoot {
+        path: temp_dir.to_path_buf(),
+        include_root: false,
+    };
+    let (mut old_plans, skipped_old) =
+        plan_with_stats(std::slice::from_ref(&old_root), exclude)?;
+    let old_meta: HashMap<String, (Option<i64>, MtimeKind)> = listing
+        .entries
+        .iter()
+        .map(|entry| {
+            (
+                entry.path.as_str().trim_end_matches('/').to_lowercase(),
+                (entry.mtime, entry.mtime_kind),
+            )
+        })
+        .collect();
+    for plan in &mut old_plans {
+        if let Some((mtime, kind)) = old_meta.get(&plan_key(plan)) {
+            plan.mtime = *mtime;
+            plan.mtime_kind = *kind;
+        }
+    }
+
+    let (new_plans, skipped_new) = plan_with_stats(&source_roots(sources), exclude)?;
+    let new_keys: HashMap<String, bool> = new_plans
+        .iter()
+        .map(|plan| (plan_key(plan), plan.is_dir))
+        .collect();
+    let mut plans: Vec<EntryPlan> = old_plans
+        .into_iter()
+        .filter(|plan| !is_shadowed(plan, &new_keys))
+        .collect();
+    plans.extend(new_plans);
+    Ok((plans, skipped_old + skipped_new))
+}
+
+fn plan_key(plan: &EntryPlan) -> String {
+    plan.archive_path.trim_end_matches('/').to_lowercase()
+}
+
+/// 新源优先：同路径、或旧条目位于新文件路径之下时丢弃旧条目。
+fn is_shadowed(old: &EntryPlan, new: &HashMap<String, bool>) -> bool {
+    let key = plan_key(old);
+    if new.contains_key(&key) {
+        return true;
+    }
+    let mut prefix = key.as_str();
+    while let Some((parent, _)) = prefix.rsplit_once('/') {
+        if new.get(parent) == Some(&false) {
+            return true;
+        }
+        prefix = parent;
+    }
+    false
+}
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_temp_dir() -> Result<PathBuf, CreateError> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir()
+        .join("ZexArch")
+        .join("create")
+        .join(format!("{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&path).map_err(|error| CreateError::Io(error.to_string()))?;
+    Ok(path)
 }
 
 fn temp_path(output: &Path) -> Result<PathBuf, CreateError> {
@@ -438,6 +613,9 @@ fn map_archive(error: ArchiveError, cancel: &CancelToken) -> CreateError {
     match error.kind {
         ErrorKind::Unsupported => CreateError::UnsupportedFormat(error.detail),
         ErrorKind::LimitExceeded => CreateError::LimitExceeded(error.detail),
+        ErrorKind::PasswordRequired | ErrorKind::WrongPassword => {
+            CreateError::EncryptedAppend
+        }
         _ => CreateError::Io(error.detail),
     }
 }
