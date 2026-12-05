@@ -281,6 +281,11 @@ fn open_entry(tx: &Sender<Event>, ctx: &egui::Context, request: EntryOpenRequest
     ctx.request_repaint();
 }
 
+/// 用系统默认浏览器打开一个 URL。
+pub(crate) fn open_url(url: &str) -> Result<(), String> {
+    open_in_shell(Path::new(url))
+}
+
 /// 用系统默认程序打开一个已存在的文件。
 fn open_in_shell(path: &Path) -> Result<(), String> {
     #[cfg(windows)]

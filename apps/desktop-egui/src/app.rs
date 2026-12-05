@@ -657,11 +657,7 @@ impl ZexApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::default()
-                    .fill(if matches!(self.view, View::Settings) {
-                        p.bg
-                    } else {
-                        p.panel
-                    })
+                    .fill(p.panel)
                     .inner_margin(egui::Margin::same(0)),
             )
             .show(ui, |ui| {
