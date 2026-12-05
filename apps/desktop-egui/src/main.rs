@@ -53,6 +53,7 @@ fn main() -> eframe::Result {
     }
 
     let new_window = args.iter().any(|arg| arg == "--new-window");
+    let activate = args.iter().any(|arg| arg == "--activate");
     let parsed = match zex_app::parse_shell_args(&args) {
         Ok(command) => command,
         Err(error) => {
@@ -63,8 +64,14 @@ fn main() -> eframe::Result {
     let has_archive = zex_app::archive_from_args(args.iter().cloned()).is_some();
     let opens_new_window = opens_new_window(new_window, parsed.as_ref(), has_archive);
     let initial = if new_window {
-        zex_app::archive_from_args(args.iter().cloned())
-            .map(|path| ShellCommand::Open(PathBuf::from(path)))
+        zex_app::archive_from_args(args.iter().cloned()).map(|path| {
+            if activate {
+                // 由双击派生的新窗口仍遵守「双击压缩包」设置（含先询问）。
+                ShellCommand::Activate(PathBuf::from(path))
+            } else {
+                ShellCommand::Open(PathBuf::from(path))
+            }
+        })
     } else if let Some(command) = parsed {
         Some(command)
     } else {
@@ -153,8 +160,12 @@ fn spawn_new_window(command: &ShellCommand) -> Result<(), String> {
         _ => return Err("not an archive-open command".to_owned()),
     };
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    std::process::Command::new(executable)
-        .arg("--new-window")
+    let mut command_line = std::process::Command::new(executable);
+    command_line.arg("--new-window");
+    if matches!(command, ShellCommand::Activate(_)) {
+        command_line.arg("--activate");
+    }
+    command_line
         .arg(path)
         .spawn()
         .map(|_| ())
