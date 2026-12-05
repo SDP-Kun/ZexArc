@@ -249,13 +249,11 @@ pub fn show_file_table(
 
     // 表格绘制完成后再登记整行拖拽，避免 TableBuilder 的可变借用冲突。
     for (path, rect) in drag_rows {
-        let response = ui
-            .interact(
-                rect,
-                ui.scope_id().with(("zx-file-row", path.as_str())),
-                Sense::click_and_drag(),
-            )
-            .on_hover_cursor(egui::CursorIcon::Grab);
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("zx-file-row", path.as_str())),
+            Sense::click_and_drag(),
+        );
         response.dnd_set_drag_payload(path.clone());
         if response.drag_started() {
             activated = Some(TableActivation::DragStarted(path));
