@@ -1597,7 +1597,12 @@ impl ZexApp {
             HeaderAction::Open => {
                 let _ = self.command_tx.send(Command::OpenDialog);
             }
-            HeaderAction::Extract => self.start_extract_dialog(None),
+            HeaderAction::Extract => {
+                let selection = self.listing.as_ref().and_then(|listing| {
+                    selection_for_extract(self.selected.as_deref(), &listing.entries)
+                });
+                self.start_extract_dialog(selection);
+            }
             HeaderAction::Compress => self.open_new_dialog(Vec::new()),
             HeaderAction::AddToArchive => self.open_append_dialog(Vec::new()),
             HeaderAction::Rename => {
@@ -1986,6 +1991,19 @@ fn entry_is_dir(entries: &[zex_core::Entry], path: &str) -> bool {
             .any(|entry| under_dir(entry.path.as_str(), path))
 }
 
+/// 顶部「解压」按钮：有选中项时只解压选中项，否则解压整个归档。
+fn selection_for_extract(
+    selected: Option<&str>,
+    entries: &[zex_core::Entry],
+) -> Option<Vec<String>> {
+    let path = selected?;
+    if entries.iter().any(|entry| entry.path.as_str() == path) {
+        Some(vec![entry_selection(entries, path)])
+    } else {
+        None
+    }
+}
+
 /// 解压选择使用结尾 `/` 表示目录。
 fn entry_selection(entries: &[zex_core::Entry], path: &str) -> String {
     if entry_is_dir(entries, path) {
@@ -2048,6 +2066,25 @@ mod tests {
         let archive = PathBuf::from("nested").join("a.zip");
         assert_eq!(drop_target_dir(&archive), PathBuf::from("nested"));
         assert_eq!(drop_target_dir(Path::new("a.zip")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn header_extract_uses_the_selected_entry() {
+        let entries = vec![
+            entry("docs", true, None),
+            entry("docs/a.txt", false, Some(4)),
+            entry("readme.txt", false, Some(1)),
+        ];
+        assert_eq!(
+            selection_for_extract(Some("docs/a.txt"), &entries),
+            Some(vec!["docs/a.txt".to_owned()])
+        );
+        assert_eq!(
+            selection_for_extract(Some("docs"), &entries),
+            Some(vec!["docs/".to_owned()])
+        );
+        assert_eq!(selection_for_extract(None, &entries), None);
+        assert_eq!(selection_for_extract(Some("missing"), &entries), None);
     }
 
     #[test]
