@@ -1515,9 +1515,10 @@ impl ZexApp {
         }
         let p = palette(ui.ctx());
 
-        // 「先询问」启动时只显示询问框，不先画主界面。
+        // 「先询问」启动时只显示询问框，不先画主界面；背景与对话框同色，
+        // 避免小窗周围出现一圈无意义的主界面灰色。
         if self.startup_ask {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, p.bg);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, p.panel);
             self.show_overlays(ui.ctx());
             return;
         }
