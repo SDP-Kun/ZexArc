@@ -33,8 +33,9 @@ pub use settings::{
 pub use shell::{
     associations_registered, context_menu_registered, decode_forward, encode_forward,
     is_progid_default, menu_commands, open_default_apps_settings, parse_shell_args,
-    register_context_menu, register_file_associations, unregister_context_menu,
-    unregister_file_associations, ShellCommand, ShellMenuCommand, ShellPaths, SHELL_CLSID,
+    register_context_menu, register_file_associations, registered_context_menu_dll,
+    unregister_context_menu, unregister_file_associations, ShellCommand, ShellMenuCommand,
+    ShellPaths, SHELL_CLSID,
 };
 pub use single_instance::{
     acquire, acquire_on, archive_from_args, forward, forward_show, forward_show_to, forward_to,

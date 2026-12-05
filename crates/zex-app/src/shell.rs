@@ -187,13 +187,17 @@ pub fn unregister_context_menu() -> Result<(), String> {
     Err(unsupported())
 }
 
-/// 注册文件关联（只加 OpenWithProgids，不覆盖默认程序）。
+/// 注册文件关联（只加 OpenWithProgids，不覆盖默认程序），并登记默认应用能力。
 pub fn register_file_associations(paths: &ShellPaths) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let result = register_file_associations_at("Software\\Classes", paths);
+        let result = register_file_associations_at("Software\\Classes", paths)
+            .and_then(|()| register_capabilities(paths));
         if result.is_ok() {
             notify_shell();
+        } else {
+            let _ = unregister_file_associations_at("Software\\Classes");
+            let _ = unregister_capabilities();
         }
         result
     }
@@ -204,15 +208,16 @@ pub fn register_file_associations(paths: &ShellPaths) -> Result<(), String> {
     }
 }
 
-/// 注销文件关联。
+/// 注销文件关联与默认应用能力登记。
 pub fn unregister_file_associations() -> Result<(), String> {
     #[cfg(windows)]
     {
         let result = unregister_file_associations_at("Software\\Classes");
+        let capabilities = unregister_capabilities();
         if result.is_ok() {
             notify_shell();
         }
-        result
+        result.and(capabilities)
     }
     #[cfg(not(windows))]
     Err(unsupported())
@@ -220,19 +225,25 @@ pub fn unregister_file_associations() -> Result<(), String> {
 
 /// 是否已经注册了右键菜单 COM 服务器。
 pub fn context_menu_registered() -> bool {
+    registered_context_menu_dll().is_some()
+}
+
+/// 当前注册的 shell DLL 路径；未注册时为 `None`。
+pub fn registered_context_menu_dll() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
 
-        RegKey::predef(HKEY_CURRENT_USER)
+        let key = RegKey::predef(HKEY_CURRENT_USER)
             .open_subkey(format!(
                 "Software\\Classes\\CLSID\\{SHELL_CLSID}\\InprocServer32"
             ))
-            .is_ok()
+            .ok()?;
+        key.get_value::<String, _>("").ok().map(PathBuf::from)
     }
     #[cfg(not(windows))]
-    false
+    None
 }
 
 /// 是否已经注册了任一归档 ProgID。
@@ -418,6 +429,76 @@ fn write_verb(classes: &winreg::RegKey, path: &str, paths: &ShellPaths) -> Resul
         .map_err(|error| error.to_string())?;
     verb.set_value("ExplorerCommandHandler", &SHELL_CLSID)
         .map_err(|error| error.to_string())
+}
+
+/// 登记“默认应用”能力，让 `ms-settings:defaultapps?registeredAppUser=ZexArch`
+/// 能定位到方寸。
+#[cfg(windows)]
+fn register_capabilities(paths: &ShellPaths) -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let (capabilities, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey("Software\\ZexArch\\Capabilities")
+        .map_err(|error| format!("Capabilities: {error}"))?;
+    capabilities
+        .set_value("ApplicationName", &"方寸 ZexArch")
+        .map_err(|error| format!("Capabilities ApplicationName: {error}"))?;
+    capabilities
+        .set_value("ApplicationDescription", &"轻量、离线的压缩包管理器")
+        .map_err(|error| format!("Capabilities ApplicationDescription: {error}"))?;
+    capabilities
+        .set_value(
+            "ApplicationIcon",
+            &format!("{},0", paths.exe.to_string_lossy()),
+        )
+        .map_err(|error| format!("Capabilities ApplicationIcon: {error}"))?;
+    let (associations, _) = capabilities
+        .create_subkey("FileAssociations")
+        .map_err(|error| format!("Capabilities FileAssociations: {error}"))?;
+    for extension in ARCHIVE_EXTENSIONS {
+        associations
+            .set_value(format!(".{extension}"), &format!("ZexArch.{extension}"))
+            .map_err(|error| format!("Capabilities .{extension}: {error}"))?;
+    }
+    let (registered, _) = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey("Software\\RegisteredApplications")
+        .map_err(|error| format!("RegisteredApplications: {error}"))?;
+    registered
+        .set_value("ZexArch", &"Software\\ZexArch\\Capabilities")
+        .map_err(|error| format!("RegisteredApplications ZexArch: {error}"))?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn unregister_capabilities() -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::RegKey;
+
+    let mut errors = Vec::new();
+    if let Ok(software) =
+        RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags("Software", KEY_READ | KEY_WRITE)
+    {
+        if let Err(error) = software.delete_subkey_all("ZexArch") {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("Software\\ZexArch: {error}"));
+            }
+        }
+    }
+    if let Ok(registered) = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags("Software\\RegisteredApplications", KEY_READ | KEY_WRITE)
+    {
+        if let Err(error) = registered.delete_value("ZexArch") {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("RegisteredApplications\\ZexArch: {error}"));
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 #[cfg(windows)]

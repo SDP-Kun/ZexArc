@@ -298,11 +298,25 @@ fn shell_section(
             *action = SettingsAction::Changed;
         }
         let registered = context_menu_registered();
+        let stale = registered
+            && zex_app::registered_context_menu_dll()
+                .is_none_or(|registered| registered != current_shell_dll());
         ui.label(
-            RichText::new(if registered {
+            RichText::new(if stale {
+                t(language, Key::ShellRegisteredStale)
+            } else if registered {
                 t(language, Key::ShellRegistered)
             } else {
                 t(language, Key::ShellNotRegistered)
+            })
+            .size(11.5)
+            .color(if stale { p.danger } else { p.text2 }),
+        );
+        ui.label(
+            RichText::new(if zex_app::associations_registered() {
+                t(language, Key::AssociationsRegistered)
+            } else {
+                t(language, Key::AssociationsNotRegistered)
             })
             .size(11.5)
             .color(p.text2),
@@ -335,6 +349,11 @@ fn about_section(ui: &mut egui::Ui, p: &Palette, language: LanguageSetting) {
             PROJECT_URL,
         );
     });
+}
+
+fn current_shell_dll() -> std::path::PathBuf {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.with_file_name(format!("zex-shell-win-{}.dll", env!("CARGO_PKG_VERSION")))
 }
 
 fn conflict_choices(language: LanguageSetting) -> [(ConflictSetting, &'static str); 2] {

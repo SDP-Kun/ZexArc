@@ -7,6 +7,7 @@
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use windows::core::{implement, Interface, Ref, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -29,6 +30,24 @@ use zex_app::shell::ShellMenuCommand;
 
 const CLSID_U128: u128 = 0x7B3C_9A4E_2F6D_4C8B_9E1A_5D2F_8C7A_6B10;
 const CLSID: GUID = GUID::from_u128(CLSID_U128);
+
+/// 存活的 COM 对象数；归零后允许 Explorer 卸载 DLL，避免升级/移动时文件被锁。
+static OBJECT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+struct ObjectGuard;
+
+impl ObjectGuard {
+    fn new() -> Self {
+        OBJECT_COUNT.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ObjectGuard {
+    fn drop(&mut self) {
+        OBJECT_COUNT.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
@@ -68,6 +87,7 @@ fn paths_from_array(array: Ref<IShellItemArray>) -> Vec<PathBuf> {
         return Vec::new();
     };
     let count = unsafe { array.GetCount().unwrap_or(0) };
+    let mut seen = std::collections::HashSet::new();
     (0..count)
         .filter_map(|index| unsafe {
             let item = array.GetItemAt(index).ok()?;
@@ -76,7 +96,14 @@ fn paths_from_array(array: Ref<IShellItemArray>) -> Vec<PathBuf> {
             CoTaskMemFree(Some(name.0 as *const c_void));
             Some(PathBuf::from(path))
         })
+        .filter(|path| seen.insert(path.to_string_lossy().to_lowercase()))
         .collect()
+}
+
+fn icon_path() -> String {
+    module_exe()
+        .map(|exe| format!("{},0", exe.to_string_lossy()))
+        .unwrap_or_default()
 }
 
 fn visible(kind: ShellMenuCommand, paths: &[PathBuf]) -> bool {
@@ -172,7 +199,9 @@ fn message_box(message: &str) {
 }
 
 #[implement(IExplorerCommand)]
-struct RootCommand;
+struct RootCommand {
+    _guard: ObjectGuard,
+}
 
 impl IExplorerCommand_Impl for RootCommand_Impl {
     fn GetTitle(&self, _items: Ref<IShellItemArray>) -> windows::core::Result<PWSTR> {
@@ -180,7 +209,12 @@ impl IExplorerCommand_Impl for RootCommand_Impl {
     }
 
     fn GetIcon(&self, _items: Ref<IShellItemArray>) -> windows::core::Result<PWSTR> {
-        Err(E_NOTIMPL.into())
+        let icon = icon_path();
+        if icon.is_empty() {
+            Err(E_NOTIMPL.into())
+        } else {
+            Ok(to_pwstr(&icon))
+        }
     }
 
     fn GetToolTip(&self, _items: Ref<IShellItemArray>) -> windows::core::Result<PWSTR> {
@@ -221,13 +255,18 @@ impl IExplorerCommand_Impl for RootCommand_Impl {
         ]
         .into_iter()
         .map(|kind| {
-            let command: IExplorerCommand = SubCommand { kind }.into();
+            let command: IExplorerCommand = SubCommand {
+                kind,
+                _guard: ObjectGuard::new(),
+            }
+            .into();
             command
         })
         .collect();
         Ok(SubCommandEnum {
             commands,
             index: Cell::new(0),
+            _guard: ObjectGuard::new(),
         }
         .into())
     }
@@ -236,6 +275,7 @@ impl IExplorerCommand_Impl for RootCommand_Impl {
 #[implement(IExplorerCommand)]
 struct SubCommand {
     kind: ShellMenuCommand,
+    _guard: ObjectGuard,
 }
 
 impl IExplorerCommand_Impl for SubCommand_Impl {
@@ -251,7 +291,12 @@ impl IExplorerCommand_Impl for SubCommand_Impl {
     }
 
     fn GetIcon(&self, _items: Ref<IShellItemArray>) -> windows::core::Result<PWSTR> {
-        Err(E_NOTIMPL.into())
+        let icon = icon_path();
+        if icon.is_empty() {
+            Err(E_NOTIMPL.into())
+        } else {
+            Ok(to_pwstr(&icon))
+        }
     }
 
     fn GetToolTip(&self, _items: Ref<IShellItemArray>) -> windows::core::Result<PWSTR> {
@@ -298,6 +343,7 @@ impl IExplorerCommand_Impl for SubCommand_Impl {
 struct SubCommandEnum {
     commands: Vec<IExplorerCommand>,
     index: Cell<usize>,
+    _guard: ObjectGuard,
 }
 
 impl IEnumExplorerCommand_Impl for SubCommandEnum_Impl {
@@ -341,13 +387,16 @@ impl IEnumExplorerCommand_Impl for SubCommandEnum_Impl {
         Ok(SubCommandEnum {
             commands: self.commands.clone(),
             index: Cell::new(self.index.get()),
+            _guard: ObjectGuard::new(),
         }
         .into())
     }
 }
 
 #[implement(IClassFactory)]
-struct Factory;
+struct Factory {
+    _guard: ObjectGuard,
+}
 
 impl IClassFactory_Impl for Factory_Impl {
     fn CreateInstance(
@@ -359,7 +408,10 @@ impl IClassFactory_Impl for Factory_Impl {
         if outer.as_ref().is_some() {
             return Err(CLASS_E_NOAGGREGATION.into());
         }
-        let command: IExplorerCommand = RootCommand.into();
+        let command: IExplorerCommand = RootCommand {
+            _guard: ObjectGuard::new(),
+        }
+        .into();
         unsafe { command.query(riid, object) }.ok()
     }
 
@@ -381,12 +433,19 @@ pub unsafe extern "system" fn DllGetClassObject(
         if clsid.is_null() || *clsid != CLSID {
             return CLASS_E_CLASSNOTAVAILABLE;
         }
-        let factory: IClassFactory = Factory.into();
+        let factory: IClassFactory = Factory {
+            _guard: ObjectGuard::new(),
+        }
+        .into();
         factory.query(riid, object)
     }
 }
 
 #[no_mangle]
 pub extern "system" fn DllCanUnloadNow() -> windows::core::HRESULT {
-    S_FALSE
+    if OBJECT_COUNT.load(Ordering::SeqCst) == 0 {
+        S_OK
+    } else {
+        S_FALSE
+    }
 }

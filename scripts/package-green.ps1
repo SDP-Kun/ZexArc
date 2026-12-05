@@ -1,10 +1,23 @@
 $ErrorActionPreference = 'Stop'
-$root = 'D:\workspace\zex-arc'
+$root = Split-Path -Parent $PSScriptRoot
 $release = Join-Path $root 'target\release'
 $stage = Join-Path $root 'target\green\ZexArch-0.1.0-win-x64'
 
 if (Test-Path -LiteralPath $stage) {
-    Remove-Item -LiteralPath $stage -Recurse -Force
+    try {
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    } catch {
+        # Explorer 可能仍加载旧 DLL。把已加载文件移出 stage 后重试，新 DLL 立即生效；
+        # 锁定文件等 Explorer 重启后可手动清理。
+        $locks = Join-Path $root 'target\green\locks'
+        New-Item -ItemType Directory -Path $locks -Force | Out-Null
+        Get-ChildItem -LiteralPath $stage -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -like 'zex-shell-win-*.dll*' } |
+            ForEach-Object {
+                Move-Item -LiteralPath $_.FullName -Destination $locks -Force -ErrorAction SilentlyContinue
+            }
+        Remove-Item -LiteralPath $stage -Recurse -Force
+    }
 }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 

@@ -106,14 +106,14 @@ impl ZexApp {
         install_cjk_fonts(&cc.egui_ctx);
         let settings = load_settings(&settings_path());
         apply_theme(&cc.egui_ctx, settings.theme);
-        if settings.shell_context_menu || settings.file_associations {
-            if let Some(paths) = current_shell_paths() {
-                if settings.shell_context_menu {
-                    let _ = zex_app::register_context_menu(&paths);
-                }
-                if settings.file_associations {
-                    let _ = zex_app::register_file_associations(&paths);
-                }
+        if settings.shell_context_menu {
+            if let Some(paths) = current_shell_paths(true) {
+                let _ = zex_app::register_context_menu(&paths);
+            }
+        }
+        if settings.file_associations {
+            if let Some(paths) = current_shell_paths(false) {
+                let _ = zex_app::register_file_associations(&paths);
             }
         }
         let dark = cc.egui_ctx.theme() == egui::Theme::Dark;
@@ -595,18 +595,12 @@ impl ZexApp {
     }
 
     fn sync_shell_integration(&mut self, before: &Settings) {
-        let Some(paths) = current_shell_paths() else {
-            self.error = Some(
-                t(self.settings.language, Key::ShellRegisterFailed).to_owned()
-                    + "zex-shell-win-*.dll not found",
-            );
-            self.settings.shell_context_menu = before.shell_context_menu;
-            self.settings.file_associations = before.file_associations;
-            return;
-        };
         if self.settings.shell_context_menu != before.shell_context_menu {
             let result = if self.settings.shell_context_menu {
-                zex_app::register_context_menu(&paths)
+                match current_shell_paths(true) {
+                    Some(paths) => zex_app::register_context_menu(&paths),
+                    None => Err("zex-shell-win-*.dll not found".to_owned()),
+                }
             } else {
                 zex_app::unregister_context_menu()
             };
@@ -630,7 +624,10 @@ impl ZexApp {
                 }
             }
             let result = if self.settings.file_associations {
-                zex_app::register_file_associations(&paths)
+                match current_shell_paths(false) {
+                    Some(paths) => zex_app::register_file_associations(&paths),
+                    None => Err("ZexArch.exe path unavailable".to_owned()),
+                }
             } else {
                 zex_app::unregister_file_associations()
             };
@@ -645,22 +642,25 @@ impl ZexApp {
     }
 
     fn repair_shell(&mut self) {
-        let Some(paths) = current_shell_paths() else {
-            self.error = Some(
-                t(self.settings.language, Key::ShellRegisterFailed).to_owned()
-                    + "zex-shell-win-*.dll not found",
-            );
-            return;
-        };
         let mut errors = Vec::new();
         if self.settings.shell_context_menu {
-            if let Err(error) = zex_app::register_context_menu(&paths) {
-                errors.push(error);
+            match current_shell_paths(true) {
+                Some(paths) => {
+                    if let Err(error) = zex_app::register_context_menu(&paths) {
+                        errors.push(error);
+                    }
+                }
+                None => errors.push("zex-shell-win-*.dll not found".to_owned()),
             }
         }
         if self.settings.file_associations {
-            if let Err(error) = zex_app::register_file_associations(&paths) {
-                errors.push(error);
+            match current_shell_paths(false) {
+                Some(paths) => {
+                    if let Err(error) = zex_app::register_file_associations(&paths) {
+                        errors.push(error);
+                    }
+                }
+                None => errors.push("ZexArch.exe path unavailable".to_owned()),
             }
         }
         if errors.is_empty() {
@@ -1399,10 +1399,10 @@ fn native_window_handle(frame: &eframe::Frame) -> Option<isize> {
     }
 }
 
-fn current_shell_paths() -> Option<zex_app::ShellPaths> {
+fn current_shell_paths(need_dll: bool) -> Option<zex_app::ShellPaths> {
     let exe = std::env::current_exe().ok()?;
     let dll = exe.with_file_name(format!("zex-shell-win-{}.dll", env!("CARGO_PKG_VERSION")));
-    if !dll.exists() {
+    if need_dll && !dll.exists() {
         return None;
     }
     Some(zex_app::ShellPaths { exe, dll })
