@@ -1,3 +1,5 @@
+use std::io::Write;
+
 use zex_app::create_job::{run_create, CreateError, CreateRequest};
 use zex_app::list_archive;
 use zex_core::progress::CancelToken;
@@ -45,6 +47,56 @@ fn append_keeps_old_entries_and_adds_new() {
     let names: Vec<_> = listing.entries.iter().map(|e| e.path.as_str()).collect();
     assert!(names.contains(&"old.txt"));
     assert!(names.contains(&"new.txt"));
+}
+
+#[test]
+fn append_works_for_tar_gz_and_7z() {
+    for (format, extension) in [
+        (OutputFormat::TarGz, "tar.gz"),
+        (OutputFormat::SevenZ, "7z"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("old.txt");
+        std::fs::write(&old, b"old").unwrap();
+        let archive = dir.path().join(format!("a.{extension}"));
+        let mut first = request(vec![old], archive.clone(), false);
+        first.format = format;
+        run_create(&first, &mut |_| {}, &CancelToken::new()).unwrap();
+
+        let new_file = dir.path().join("new.txt");
+        std::fs::write(&new_file, b"new").unwrap();
+        let mut second = request(vec![new_file], archive.clone(), true);
+        second.format = format;
+        run_create(&second, &mut |_| {}, &CancelToken::new()).unwrap();
+
+        let listing = list_archive(&archive, None, None).unwrap();
+        let names: Vec<_> = listing.entries.iter().map(|e| e.path.as_str()).collect();
+        assert!(names.contains(&"old.txt"));
+        assert!(names.contains(&"new.txt"));
+    }
+}
+
+#[test]
+fn append_to_encrypted_zip_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("secret.zip");
+    let file = std::fs::File::create(&archive).unwrap();
+    let mut zip = zip::ZipWriter::new(file);
+    let options = zip::write::SimpleFileOptions::default()
+        .with_aes_encryption(zip::AesMode::Aes256, "password");
+    zip.start_file("a.txt", options).unwrap();
+    zip.write_all(b"a").unwrap();
+    zip.finish().unwrap();
+
+    let new_file = dir.path().join("new.txt");
+    std::fs::write(&new_file, b"new").unwrap();
+    let err = run_create(
+        &request(vec![new_file], archive.clone(), true),
+        &mut |_| {},
+        &CancelToken::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(err, CreateError::EncryptedAppend));
 }
 
 #[test]
