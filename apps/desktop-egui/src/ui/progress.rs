@@ -141,6 +141,39 @@ fn speed_text(state: &ExtractUiState) -> Option<String> {
     ))
 }
 
+/// 按平均速度估算剩余秒数；样本不足或总量未知时返回 `None`。
+fn estimate_remaining_seconds(bytes: u64, total: u64, elapsed: f32) -> Option<f32> {
+    if bytes == 0 || elapsed < 0.5 {
+        return None;
+    }
+    if total <= bytes {
+        return Some(0.0);
+    }
+    Some(elapsed * (total - bytes) as f32 / bytes as f32)
+}
+
+fn format_duration(seconds: u64) -> String {
+    let hours = seconds / 3600;
+    let minutes = (seconds % 3600) / 60;
+    let secs = seconds % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes}:{secs:02}")
+    }
+}
+
+fn eta_text(state: &ExtractUiState, language: LanguageSetting) -> Option<String> {
+    let total = state.total?;
+    let elapsed = state.started_at?.elapsed().as_secs_f32();
+    let remaining = estimate_remaining_seconds(state.bytes, total, elapsed)?;
+    Some(format!(
+        "{} {}",
+        t(language, Key::TaskRemaining),
+        format_duration(remaining.ceil() as u64)
+    ))
+}
+
 /// 画出解压任务浮窗。
 pub fn show_progress(
     ctx: &egui::Context,
@@ -169,10 +202,22 @@ pub fn show_progress(
             ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate());
             ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
             ui.label(processed_text(state));
-            // 完成后保留最终结果，不再显示会随 elapsed 变化的速度。
+            // 完成后保留最终结果，不再显示会随 elapsed 变化的速度/剩余时间。
             if state.running {
-                if let Some(speed) = speed_text(state) {
-                    ui.label(speed);
+                let speed = speed_text(state);
+                let eta = eta_text(state, language);
+                if speed.is_some() || eta.is_some() {
+                    ui.horizontal(|ui| {
+                        if let Some(speed) = &speed {
+                            ui.label(speed);
+                        }
+                        if speed.is_some() && eta.is_some() {
+                            ui.label("·");
+                        }
+                        if let Some(eta) = &eta {
+                            ui.label(eta);
+                        }
+                    });
                 }
             }
 
@@ -450,6 +495,21 @@ mod tests {
         assert_eq!(countdown_remaining(2.0, false, 0.5), 1.5);
         assert_eq!(countdown_remaining(2.0, true, 0.5), 2.0);
         assert!(countdown_remaining(0.2, false, 0.5) <= 0.0);
+    }
+
+    #[test]
+    fn estimates_remaining_from_average_speed() {
+        assert_eq!(estimate_remaining_seconds(50, 100, 10.0), Some(10.0));
+        assert_eq!(estimate_remaining_seconds(100, 100, 10.0), Some(0.0));
+        assert_eq!(estimate_remaining_seconds(0, 100, 10.0), None);
+        assert_eq!(estimate_remaining_seconds(10, 100, 0.2), None);
+    }
+
+    #[test]
+    fn formats_remaining_duration() {
+        assert_eq!(format_duration(0), "0:00");
+        assert_eq!(format_duration(65), "1:05");
+        assert_eq!(format_duration(3661), "1:01:01");
     }
 
     #[test]
