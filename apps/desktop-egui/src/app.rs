@@ -2125,7 +2125,7 @@ fn ask_state_for(path: &Path, settings: &Settings) -> AskState {
         encoding: decision.encoding,
         open_folder_after: decision.open_folder_after,
         choice: None,
-        remember: true,
+        remember: false,
         centered: false,
     }
 }
