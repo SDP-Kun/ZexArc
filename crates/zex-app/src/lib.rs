@@ -9,6 +9,7 @@ pub mod double_click;
 pub mod extract_job;
 pub mod open_cache;
 pub mod settings;
+pub mod shell;
 pub mod single_instance;
 
 pub use archive::{encoding_slug, list_archive, parse_encoding_slug, ArchiveListing};
@@ -28,6 +29,11 @@ pub use settings::{
     load_settings, save_settings, settings_path, ConflictSetting, DoubleClickAction,
     DoubleClickOverride, DoubleClickParams, DoubleClickSettings, EncodingSetting, LanguageSetting,
     Settings, ThemeSetting, ViewMode,
+};
+pub use shell::{
+    associations_registered, is_progid_default, open_default_apps_settings, register_context_menu,
+    register_file_associations, unregister_context_menu, unregister_file_associations, ShellPaths,
+    SHELL_CLSID,
 };
 pub use single_instance::{
     acquire, acquire_on, archive_from_args, forward, forward_show, forward_show_to, forward_to,

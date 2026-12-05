@@ -1,0 +1,411 @@
+//! Windows 资源管理器集成：右键菜单、COM 注册与文件关联。
+//!
+//! 所有写入都在 HKCU 下，不需要管理员。注册函数幂等；注销只删除本应用的
+//! CLSID / verb / ProgID。
+
+use std::path::PathBuf;
+
+/// COM 服务器 CLSID（固定值）。
+pub const SHELL_CLSID: &str = "{7B3C9A4E-2F6D-4C8B-9E1A-5D2F8C7A6B10}";
+
+/// 可关联的归档扩展名（不带点）。
+pub const ARCHIVE_EXTENSIONS: &[&str] = &[
+    "zip", "7z", "rar", "tar", "gz", "bz2", "xz", "zst", "tgz", "tbz2", "txz",
+];
+
+/// 当前绿色版的可执行文件与 shell DLL 路径。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellPaths {
+    pub exe: PathBuf,
+    pub dll: PathBuf,
+}
+
+/// 注册右键菜单（HKCU）。
+pub fn register_context_menu(paths: &ShellPaths) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let result = register_context_menu_at("Software\\Classes", paths);
+        if result.is_ok() {
+            notify_shell();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+        Err(unsupported())
+    }
+}
+
+/// 注销右键菜单。
+pub fn unregister_context_menu() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let result = unregister_context_menu_at("Software\\Classes");
+        if result.is_ok() {
+            notify_shell();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    Err(unsupported())
+}
+
+/// 注册文件关联（只加 OpenWithProgids，不覆盖默认程序）。
+pub fn register_file_associations(paths: &ShellPaths) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let result = register_file_associations_at("Software\\Classes", paths);
+        if result.is_ok() {
+            notify_shell();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = paths;
+        Err(unsupported())
+    }
+}
+
+/// 注销文件关联。
+pub fn unregister_file_associations() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let result = unregister_file_associations_at("Software\\Classes");
+        if result.is_ok() {
+            notify_shell();
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    Err(unsupported())
+}
+
+/// 是否已经注册了任一归档 ProgID。
+pub fn associations_registered() -> bool {
+    #[cfg(windows)]
+    {
+        associations_registered_at("Software\\Classes")
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+/// 某个扩展名当前默认程序是否指向方寸。
+pub fn is_progid_default(extension: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let ext = extension.trim_start_matches('.').to_ascii_lowercase();
+        let path = format!(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.{ext}\\UserChoice"
+        );
+        let Ok(key) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(&path) else {
+            return false;
+        };
+        key.get_value::<String, _>("ProgId")
+            .is_ok_and(|progid| progid == format!("ZexArch.{ext}"))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = extension;
+        false
+    }
+}
+
+/// 打开 Windows 默认应用设置。
+pub fn open_default_apps_settings() -> Result<(), String> {
+    let target = "ms-settings:defaultapps?registeredAppUser=ZexArch";
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let operation: Vec<u16> = std::ffi::OsStr::new("open")
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let file: Vec<u16> = std::ffi::OsStr::new(target)
+            .encode_wide()
+            .chain([0])
+            .collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if result as isize > 32 {
+            Ok(())
+        } else {
+            Err(format!("ShellExecuteW returned {}", result as isize))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err(unsupported())
+    }
+}
+
+#[cfg(not(windows))]
+fn unsupported() -> String {
+    "shell integration is only supported on Windows".to_owned()
+}
+
+#[cfg(windows)]
+fn notify_shell() {
+    use windows_sys::Win32::UI::Shell::SHChangeNotify;
+    // SHCNE_ASSOCCHANGED, SHCNF_IDLIST
+    unsafe { SHChangeNotify(0x0800_0000, 0x0000, std::ptr::null(), std::ptr::null()) };
+}
+
+#[cfg(windows)]
+fn register_context_menu_at(root: &str, paths: &ShellPaths) -> Result<(), String> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let classes = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(root)
+        .map_err(|error| error.to_string())?
+        .0;
+
+    let clsid_path = format!("CLSID\\{SHELL_CLSID}\\InprocServer32");
+    let (clsid, _) = classes
+        .create_subkey(&clsid_path)
+        .map_err(|error| error.to_string())?;
+    clsid
+        .set_value("", &paths.dll.to_string_lossy().to_string())
+        .map_err(|error| error.to_string())?;
+    clsid
+        .set_value("ThreadingModel", &"Apartment")
+        .map_err(|error| error.to_string())?;
+
+    for verb in [r"*\shell\ZexArch", r"Directory\shell\ZexArch"] {
+        write_verb(&classes, verb, paths)?;
+    }
+    for extension in ARCHIVE_EXTENSIONS {
+        write_verb(
+            &classes,
+            &format!(r"SystemFileAssociations\.{extension}\shell\ZexArch"),
+            paths,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn unregister_context_menu_at(root: &str) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::RegKey;
+
+    let classes = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(root, KEY_READ | KEY_WRITE)
+        .map_err(|error| error.to_string())?;
+    let _ = classes.delete_subkey_all(format!("CLSID\\{SHELL_CLSID}"));
+    let _ = classes.delete_subkey_all(r"*\shell\ZexArch");
+    let _ = classes.delete_subkey_all(r"Directory\shell\ZexArch");
+    for extension in ARCHIVE_EXTENSIONS {
+        let _ = classes.delete_subkey_all(format!(
+            r"SystemFileAssociations\.{extension}\shell\ZexArch"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn write_verb(classes: &winreg::RegKey, path: &str, paths: &ShellPaths) -> Result<(), String> {
+    let (verb, _) = classes
+        .create_subkey(path)
+        .map_err(|error| error.to_string())?;
+    verb.set_value("MUIVerb", &"方寸")
+        .map_err(|error| error.to_string())?;
+    verb.set_value("Icon", &format!("{},0", paths.exe.display()))
+        .map_err(|error| error.to_string())?;
+    verb.set_value("ExplorerCommandHandler", &SHELL_CLSID)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn register_file_associations_at(root: &str, paths: &ShellPaths) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, REG_NONE};
+    use winreg::{RegKey, RegValue};
+
+    let classes = RegKey::predef(HKEY_CURRENT_USER)
+        .create_subkey(root)
+        .map_err(|error| error.to_string())?
+        .0;
+    let exe = paths.exe.to_string_lossy();
+
+    for extension in ARCHIVE_EXTENSIONS {
+        let progid = format!("ZexArch.{extension}");
+        let (open_with, _) = classes
+            .create_subkey(format!(r".{extension}\OpenWithProgids"))
+            .map_err(|error| error.to_string())?;
+        open_with
+            .set_raw_value(
+                &progid,
+                &RegValue {
+                    bytes: Vec::new().into(),
+                    vtype: REG_NONE,
+                },
+            )
+            .map_err(|error| error.to_string())?;
+
+        let (progid_key, _) = classes
+            .create_subkey(&progid)
+            .map_err(|error| error.to_string())?;
+        progid_key
+            .set_value("", &format!("ZexArch {extension} archive"))
+            .map_err(|error| error.to_string())?;
+        progid_key
+            .set_value("DefaultIcon", &format!("{exe},0"))
+            .map_err(|error| error.to_string())?;
+        let (command, _) = progid_key
+            .create_subkey(r"shell\open\command")
+            .map_err(|error| error.to_string())?;
+        command
+            .set_value("", &format!("\"{exe}\" \"%1\""))
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn unregister_file_associations_at(root: &str) -> Result<(), String> {
+    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::RegKey;
+
+    let classes = RegKey::predef(HKEY_CURRENT_USER)
+        .open_subkey_with_flags(root, KEY_READ | KEY_WRITE)
+        .map_err(|error| error.to_string())?;
+    for extension in ARCHIVE_EXTENSIONS {
+        let progid = format!("ZexArch.{extension}");
+        let _ = classes.delete_subkey_all(&progid);
+        if let Ok(open_with) = classes.open_subkey_with_flags(
+            format!(r".{extension}\OpenWithProgids"),
+            KEY_READ | KEY_WRITE,
+        ) {
+            let _ = open_with.delete_value(&progid);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn associations_registered_at(root: &str) -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+
+    let Ok(classes) = RegKey::predef(HKEY_CURRENT_USER).open_subkey(root) else {
+        return false;
+    };
+    ARCHIVE_EXTENSIONS
+        .iter()
+        .any(|extension| classes.open_subkey(format!("ZexArch.{extension}")).is_ok())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    fn test_root(name: &str) -> String {
+        let root = format!("Software\\ZexArchTest\\{}-{name}", std::process::id());
+        unregister_context_menu_at(&root).ok();
+        unregister_file_associations_at(&root).ok();
+        root
+    }
+
+    fn paths() -> ShellPaths {
+        ShellPaths {
+            exe: PathBuf::from(r"C:\Apps\ZexArch.exe"),
+            dll: PathBuf::from(r"C:\Apps\zex-shell-win-0.1.0.dll"),
+        }
+    }
+
+    #[test]
+    fn registers_and_unregisters_context_menu_idempotently() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let root = test_root("context-menu");
+        register_context_menu_at(&root, &paths()).unwrap();
+        register_context_menu_at(&root, &paths()).unwrap();
+
+        let classes = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(&root)
+            .unwrap();
+        let clsid = classes
+            .open_subkey(format!("CLSID\\{SHELL_CLSID}\\InprocServer32"))
+            .unwrap();
+        assert_eq!(
+            clsid.get_value::<String, _>("").unwrap(),
+            r"C:\Apps\zex-shell-win-0.1.0.dll"
+        );
+        assert_eq!(
+            clsid.get_value::<String, _>("ThreadingModel").unwrap(),
+            "Apartment"
+        );
+
+        unregister_context_menu_at(&root).unwrap();
+        unregister_context_menu_at(&root).unwrap();
+        assert!(classes
+            .open_subkey(format!("CLSID\\{SHELL_CLSID}"))
+            .is_err());
+    }
+
+    #[test]
+    fn file_associations_only_add_open_with_and_keep_existing_default() {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let root = test_root("associations");
+        let classes = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(&root)
+            .unwrap()
+            .0;
+        let (zip, _) = classes.create_subkey(".zip").unwrap();
+        zip.set_value("", &"Other.Zip").unwrap();
+
+        register_file_associations_at(&root, &paths()).unwrap();
+        assert_eq!(zip.get_value::<String, _>("").unwrap(), "Other.Zip");
+        assert!(classes
+            .open_subkey(r".zip\OpenWithProgids")
+            .unwrap()
+            .get_raw_value("ZexArch.zip")
+            .is_ok());
+        let command = classes
+            .open_subkey(r"ZexArch.zip\shell\open\command")
+            .unwrap()
+            .get_value::<String, _>("")
+            .unwrap();
+        assert!(command.contains("ZexArch.exe"));
+        assert!(command.contains("%1"));
+
+        unregister_file_associations_at(&root).unwrap();
+        assert!(classes.open_subkey("ZexArch.zip").is_err());
+        assert!(classes
+            .open_subkey(r".zip\OpenWithProgids")
+            .unwrap()
+            .get_raw_value("ZexArch.zip")
+            .is_err());
+    }
+
+    #[test]
+    fn associations_registered_detects_partial_registration() {
+        let root = test_root("registered");
+        assert!(!associations_registered_at(&root));
+        register_file_associations_at(&root, &paths()).unwrap();
+        assert!(associations_registered_at(&root));
+        unregister_file_associations_at(&root).unwrap();
+        assert!(!associations_registered_at(&root));
+    }
+}

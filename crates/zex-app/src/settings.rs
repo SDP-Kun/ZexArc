@@ -140,6 +140,10 @@ pub struct Settings {
     pub open_folder_after_extract: bool,
     pub default_encoding: EncodingSetting,
     pub double_click: DoubleClickSettings,
+    /// 是否注册资源管理器右键菜单。
+    pub shell_context_menu: bool,
+    /// 是否注册文件关联（OpenWithProgids）。
+    pub file_associations: bool,
 }
 
 impl Default for Settings {
@@ -153,6 +157,8 @@ impl Default for Settings {
             open_folder_after_extract: true,
             default_encoding: EncodingSetting::Auto,
             double_click: DoubleClickSettings::default(),
+            shell_context_menu: false,
+            file_associations: false,
         }
     }
 }
@@ -216,6 +222,9 @@ fn normalize(value: &serde_json::Value) -> Option<Settings> {
             .unwrap_or(defaults.open_folder_after_extract),
         default_encoding: field(object, "defaultEncoding").unwrap_or(defaults.default_encoding),
         double_click: normalize_double_click(object.get("doubleClick"), &defaults.double_click),
+        shell_context_menu: field(object, "shellContextMenu")
+            .unwrap_or(defaults.shell_context_menu),
+        file_associations: field(object, "fileAssociations").unwrap_or(defaults.file_associations),
     })
 }
 
