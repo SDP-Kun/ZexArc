@@ -1,6 +1,8 @@
-//! 解压进度状态与对话框。
+//! 解压/压缩任务浮窗的状态与界面。
 
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use zex_app::create_job::{CreateProgress, CreateReport};
 use zex_app::{ExtractProgress, LanguageSetting};
@@ -19,10 +21,19 @@ pub struct ExtractUiState {
     pub total: Option<u64>,
     pub error: Option<String>,
     pub done: bool,
+    /// 本次任务开始时间，用于计算平均速度。
+    pub started_at: Option<Instant>,
+    /// 成功后自动关闭的剩余秒数；`None` 表示不自动关闭。
+    pub countdown: Option<f32>,
+    /// 鼠标是否停在浮窗上；悬停时暂停倒计时。
+    pub hovered: bool,
 }
 
 impl ExtractUiState {
     pub fn apply_progress(&mut self, progress: ExtractProgress) {
+        if self.started_at.is_none() {
+            self.started_at = Some(Instant::now());
+        }
         match progress {
             ExtractProgress::Entry(path) => self.entry = path,
             ExtractProgress::Bytes(bytes) => self.bytes += bytes,
@@ -35,11 +46,15 @@ impl ExtractUiState {
         self.done = true;
         self.error = None;
         self.bytes = report.bytes;
+        if self.started_at.is_none() {
+            self.started_at = Some(Instant::now());
+        }
     }
 
     pub fn apply_error(&mut self, kind: String) {
         self.running = false;
         self.error = Some(kind);
+        self.countdown = None;
     }
 
     /// 进度比例；总量未知时返回 0。
@@ -59,45 +74,175 @@ impl ExtractUiState {
 pub enum ProgressAction {
     None,
     Cancel,
-    Dismiss,
+    Retry,
+    OpenFolder,
+    ViewLog,
+    Close,
 }
 
-/// 画出进度窗口。
-pub fn show_progress(ctx: &egui::Context, state: &ExtractUiState) -> ProgressAction {
+/// 计算倒计时剩余秒数；悬停时暂停，返回值 `<= 0.0` 表示到期。
+pub fn countdown_remaining(remaining: f32, hovered: bool, dt: f32) -> f32 {
+    if hovered {
+        remaining
+    } else {
+        remaining - dt
+    }
+}
+
+/// 关闭主窗口前是否需要确认：有任务运行或 shell 队列非空。
+pub fn should_confirm_close(running: bool, queue_len: usize) -> bool {
+    running || queue_len > 0
+}
+
+/// 追加一行错误日志（时间 + 消息）；调用方只传错误类型与路径摘要。
+pub fn append_error_log(path: &Path, message: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "[{}] {message}", log_timestamp())
+}
+
+fn log_timestamp() -> String {
+    let now = time::OffsetDateTime::now_utc();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
+        now.year(),
+        u8::from(now.month()),
+        now.day(),
+        now.hour(),
+        now.minute(),
+        now.second()
+    )
+}
+
+fn processed_text(state: &ExtractUiState) -> String {
+    match state.total {
+        Some(total) => format!(
+            "{} / {}",
+            format_bytes(Some(state.bytes)),
+            format_bytes(Some(total))
+        ),
+        None => format_bytes(Some(state.bytes)),
+    }
+}
+
+fn speed_text(state: &ExtractUiState) -> Option<String> {
+    let elapsed = state.started_at?.elapsed().as_secs_f32();
+    if elapsed < 0.2 || state.bytes == 0 {
+        return None;
+    }
+    Some(format!(
+        "{} /s",
+        format_bytes(Some((state.bytes as f64 / f64::from(elapsed)) as u64))
+    ))
+}
+
+/// 画出解压任务浮窗。
+pub fn show_progress(
+    ctx: &egui::Context,
+    state: &mut ExtractUiState,
+    language: LanguageSetting,
+) -> ProgressAction {
     if !state.running && !state.done && state.error.is_none() {
         return ProgressAction::None;
     }
 
+    if state.done {
+        if let Some(remaining) = state.countdown {
+            let dt = ctx.input(|input| input.stable_dt).min(0.25);
+            state.countdown = Some(countdown_remaining(remaining, state.hovered, dt));
+        }
+    }
+    if state.countdown.is_some() {
+        // egui 默认按需重绘；倒计时需要持续刷新才能前进。
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
     let mut action = ProgressAction::None;
-    egui::Window::new(if state.done {
-        "解压完成"
-    } else {
-        "正在解压"
-    })
-    .collapsible(false)
-    .resizable(false)
-    .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-    .show(ctx, |ui| {
-        ui.set_min_width(360.0);
-        ui.label(if state.entry.is_empty() {
-            "准备中…"
-        } else {
-            state.entry.as_str()
-        });
-        ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
+    let window = egui::Window::new(t(language, Key::TaskExtractTitle))
+        .fixed_size(egui::vec2(420.0, 260.0))
+        .resizable(false)
+        .collapsible(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add_space(6.0);
 
-        if let Some(error) = &state.error {
-            ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
-        }
-
-        if state.running {
-            if ui.button("取消").clicked() {
-                action = ProgressAction::Cancel;
+            let name = if state.entry.is_empty() {
+                t(language, Key::CompressPreparing)
+            } else {
+                state.entry.as_str()
+            };
+            ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate());
+            ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
+            ui.label(processed_text(state));
+            if let Some(speed) = speed_text(state) {
+                ui.label(speed);
             }
-        } else if ui.button("关闭").clicked() {
-            action = ProgressAction::Dismiss;
-        }
-    });
+
+            ui.add_space(6.0);
+            if let Some(error) = &state.error {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(format!("{}: {error}", t(language, Key::TaskFailed)))
+                            .color(egui::Color32::from_rgb(200, 60, 60)),
+                    )
+                    .truncate(),
+                );
+            } else if state.done {
+                ui.label(format!(
+                    "{} · {}",
+                    t(language, Key::TaskDone),
+                    format_bytes(Some(state.bytes))
+                ));
+            }
+
+            ui.add_space(8.0);
+            if state.running {
+                if ui.button(t(language, Key::Cancel)).clicked() {
+                    action = ProgressAction::Cancel;
+                }
+            } else if state.error.is_some() {
+                ui.horizontal(|ui| {
+                    if ui.button(t(language, Key::TaskRetry)).clicked() {
+                        action = ProgressAction::Retry;
+                    }
+                    if ui.button(t(language, Key::TaskViewLog)).clicked() {
+                        action = ProgressAction::ViewLog;
+                    }
+                    if ui.button(t(language, Key::Close)).clicked() {
+                        action = ProgressAction::Close;
+                    }
+                });
+            } else if state.done {
+                ui.horizontal(|ui| {
+                    if ui.button(t(language, Key::TaskOpenFolder)).clicked() {
+                        action = ProgressAction::OpenFolder;
+                    }
+                    if let Some(remaining) = state.countdown {
+                        ui.label(format!(
+                            "{} {}",
+                            remaining.ceil().max(0.0) as i64,
+                            t(language, Key::TaskSecondsToClose)
+                        ));
+                    }
+                    if ui.button(t(language, Key::Close)).clicked() {
+                        action = ProgressAction::Close;
+                    }
+                });
+            }
+        });
+
+    if let Some(window) = window {
+        state.hovered = window.response.hovered();
+    }
+    if state.done && state.countdown.is_some_and(|remaining| remaining <= 0.0) {
+        return ProgressAction::Close;
+    }
 
     action
 }
@@ -163,7 +308,7 @@ pub enum CreateProgressAction {
     Dismiss,
 }
 
-/// 画出压缩进度/完成窗口。
+/// 画出压缩任务浮窗。
 pub fn show_create_progress(
     ctx: &egui::Context,
     state: &CreateUiState,
@@ -174,27 +319,33 @@ pub fn show_create_progress(
     }
 
     let mut action = CreateProgressAction::None;
-    let title = if state.done {
-        t(language, Key::CompressDone)
-    } else if state.error.is_some() {
-        t(language, Key::CompressFailed)
-    } else {
-        t(language, Key::CompressRunning)
-    };
-    egui::Window::new(title)
+    egui::Window::new(t(language, Key::TaskCreateTitle))
+        .fixed_size(egui::vec2(420.0, 260.0))
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
-            ui.set_min_width(380.0);
+            ui.set_width(ui.available_width());
+            ui.add_space(6.0);
+            let status = if state.done {
+                Key::CompressDone
+            } else if state.error.is_some() {
+                Key::CompressFailed
+            } else {
+                Key::CompressRunning
+            };
+            ui.label(egui::RichText::new(t(language, status)).strong());
             if state.done {
                 ui.label(format!("{}: {}", t(language, Key::Entries), state.entries));
             } else {
-                ui.label(if state.current.is_empty() {
-                    t(language, Key::CompressPreparing)
-                } else {
-                    state.current.as_str()
-                });
+                ui.add(
+                    egui::Label::new(egui::RichText::new(if state.current.is_empty() {
+                        t(language, Key::CompressPreparing)
+                    } else {
+                        state.current.as_str()
+                    }))
+                    .truncate(),
+                );
             }
             ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
             if state.total > 0 {
@@ -205,6 +356,7 @@ pub fn show_create_progress(
                 ));
             }
 
+            ui.add_space(6.0);
             if state.skipped > 0 {
                 ui.label(format!(
                     "{}{}",
@@ -213,9 +365,15 @@ pub fn show_create_progress(
                 ));
             }
             if let Some(error) = &state.error {
-                ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(error).color(egui::Color32::from_rgb(200, 60, 60)),
+                    )
+                    .truncate(),
+                );
             }
 
+            ui.add_space(8.0);
             if state.running {
                 if ui.button(t(language, Key::Cancel)).clicked() {
                     action = CreateProgressAction::Cancel;
@@ -282,5 +440,35 @@ mod tests {
 
         assert!(!state.running);
         assert_eq!(state.error.as_deref(), Some("WrongPassword"));
+    }
+
+    #[test]
+    fn countdown_ticks_and_pauses_on_hover() {
+        assert_eq!(countdown_remaining(2.0, false, 0.5), 1.5);
+        assert_eq!(countdown_remaining(2.0, true, 0.5), 2.0);
+        assert!(countdown_remaining(0.2, false, 0.5) <= 0.0);
+    }
+
+    #[test]
+    fn asks_before_closing_when_busy_or_queued() {
+        assert!(should_confirm_close(true, 0));
+        assert!(should_confirm_close(false, 2));
+        assert!(!should_confirm_close(false, 0));
+    }
+
+    #[test]
+    fn appends_timestamped_error_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("error.log");
+
+        append_error_log(&path, "extract failed: kind=Io archive=C:\\a.zip").unwrap();
+        append_error_log(&path, "extract failed: kind=Corrupt archive=C:\\b.zip").unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with('['));
+        assert!(lines[0].contains("kind=Io"));
+        assert!(lines[1].contains("kind=Corrupt"));
     }
 }
