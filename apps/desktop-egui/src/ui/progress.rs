@@ -169,8 +169,11 @@ pub fn show_progress(
             ui.add(egui::Label::new(egui::RichText::new(name).strong()).truncate());
             ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
             ui.label(processed_text(state));
-            if let Some(speed) = speed_text(state) {
-                ui.label(speed);
+            // 完成后保留最终结果，不再显示会随 elapsed 变化的速度。
+            if state.running {
+                if let Some(speed) = speed_text(state) {
+                    ui.label(speed);
+                }
             }
 
             ui.add_space(6.0);
