@@ -1,7 +1,8 @@
 //! 设置页。
 //!
-//! 视觉对齐原 React UI：分区标题 + 分隔线，选项用「胶囊组」，开关用圆角
-//! 拨杆，输入框用细边框圆角框，整页内容居中并限制最大宽度。
+//! 视觉对齐原 React UI：固定头部 + 正文滚动，正文限宽居中；分区标题 13px
+//! 加粗，分区之间用分隔线；选项用「标签在上、胶囊组在下」的胶囊选项；开关用
+//! 圆角拨杆；目标模板用细边框圆角输入框。
 
 use egui::{Align, Color32, Layout, RichText, Sense, Stroke};
 use zex_app::{
@@ -40,9 +41,11 @@ pub fn show_settings(
                     egui::vec2(720.0, ui.available_height()),
                     Layout::left_to_right(Align::Min),
                     |ui| {
-                        ui.add_space(20.0);
+                        ui.add_space(16.0);
 
-                        section(ui, &p, language, t(language, Key::Appearance), &mut action);
+                        // 外观
+                        section_title(ui, &p, t(language, Key::Appearance));
+                        legend(ui, &p, t(language, Key::Theme));
                         choice_group(
                             ui,
                             &p,
@@ -57,7 +60,7 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::Theme));
+                        legend(ui, &p, t(language, Key::Language));
                         choice_group(
                             ui,
                             &p,
@@ -71,9 +74,11 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::Language));
+                        section_divider(ui);
 
-                        section(ui, &p, language, t(language, Key::Browsing), &mut action);
+                        // 浏览
+                        section_title(ui, &p, t(language, Key::Browsing));
+                        legend(ui, &p, t(language, Key::DefaultView));
                         choice_group(
                             ui,
                             &p,
@@ -87,7 +92,7 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::DefaultView));
+                        legend(ui, &p, t(language, Key::Encoding));
                         choice_group(
                             ui,
                             &p,
@@ -108,9 +113,11 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::Encoding));
+                        section_divider(ui);
 
-                        section(ui, &p, language, t(language, Key::Extraction), &mut action);
+                        // 解压
+                        section_title(ui, &p, t(language, Key::Extraction));
+                        legend(ui, &p, t(language, Key::Conflict));
                         choice_group(
                             ui,
                             &p,
@@ -127,7 +134,6 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::Conflict));
                         if switch(
                             ui,
                             &p,
@@ -136,8 +142,11 @@ pub fn show_settings(
                         ) {
                             action = SettingsAction::Changed;
                         }
+                        section_divider(ui);
 
-                        section(ui, &p, language, t(language, Key::DoubleClick), &mut action);
+                        // 双击压缩包
+                        section_title(ui, &p, t(language, Key::DoubleClick));
+                        legend(ui, &p, t(language, Key::DefaultAction));
                         choice_group(
                             ui,
                             &p,
@@ -160,7 +169,6 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::DefaultAction));
 
                         text_input(
                             ui,
@@ -170,6 +178,7 @@ pub fn show_settings(
                             &mut action,
                         );
 
+                        legend(ui, &p, t(language, Key::Conflict));
                         choice_group(
                             ui,
                             &p,
@@ -186,8 +195,8 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::Conflict));
 
+                        legend(ui, &p, t(language, Key::Encoding));
                         choice_group(
                             ui,
                             &p,
@@ -208,7 +217,6 @@ pub fn show_settings(
                                 action = SettingsAction::Changed;
                             },
                         );
-                        legend(ui, &p, t(language, Key::Encoding));
 
                         if switch(
                             ui,
@@ -218,10 +226,13 @@ pub fn show_settings(
                         ) {
                             action = SettingsAction::Changed;
                         }
+                        section_divider(ui);
 
-                        section(ui, &p, language, t(language, Key::About), &mut action);
+                        // 关于
+                        section_title(ui, &p, t(language, Key::About));
                         about_row(ui, &p, t(language, Key::Version), "0.1.0");
                         about_row(ui, &p, t(language, Key::About), "MIT OR Apache-2.0");
+                        ui.add_space(32.0);
                     },
                 );
             },
@@ -231,30 +242,13 @@ pub fn show_settings(
     action
 }
 
-/// 返回按钮：细边框圆角，箭头 + 文字。
-fn back_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
-    let response = ui
-        .add(
-            egui::Button::new(RichText::new(format!("← {label}")).size(13.0).color(p.text))
-                .frame(true)
-                .min_size(egui::vec2(0.0, 30.0))
-                .corner_radius(6),
-        )
-        .on_hover_text("返回主界面");
-    if response.hovered() {
-        ui.painter()
-            .rect_filled(response.rect.expand(2.0), 6.0, p.hover);
-    }
-    response
-}
-
 fn show_header(
     ui: &mut egui::Ui,
     p: &Palette,
     language: LanguageSetting,
     action: &mut SettingsAction,
 ) {
-    ui.allocate_ui_with_layout(
+    let header_rect = ui.allocate_ui_with_layout(
         egui::vec2(ui.available_width(), 56.0),
         Layout::left_to_right(Align::Center),
         |ui| {
@@ -272,31 +266,29 @@ fn show_header(
         },
     );
     ui.painter().hline(
-        ui.max_rect().x_range(),
-        ui.max_rect().top(),
+        header_rect.response.rect.x_range(),
+        header_rect.response.rect.bottom(),
         Stroke::new(1.0, p.border),
     );
 }
 
-/// 分区标题 + 底部分隔线。
-fn section(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    language: LanguageSetting,
-    title: &str,
-    action: &mut SettingsAction,
-) {
+/// 分区标题。
+fn section_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
     ui.add_space(18.0);
     ui.label(RichText::new(title).size(13.0).strong().color(p.text));
     ui.add_space(14.0);
-    let _ = action;
-    let _ = language;
 }
 
+/// 选项前的标签。
 fn legend(ui: &mut egui::Ui, p: &Palette, label: &str) {
-    ui.add_space(8.0);
     ui.label(RichText::new(label).size(12.0).color(p.text2));
-    ui.add_space(7.0);
+    ui.add_space(8.0);
+}
+
+/// 分区底部分隔线。
+fn section_divider(ui: &mut egui::Ui) {
+    ui.add_space(16.0);
+    ui.separator();
 }
 
 /// 胶囊选项组。
@@ -363,10 +355,8 @@ fn switch(ui: &mut egui::Ui, p: &Palette, checked: &mut bool, label: &str) -> bo
             changed = true;
         }
 
-        // 轨道
         let track_fill = if *checked { p.accent } else { p.track };
         ui.painter().rect_filled(rect, 999.0, track_fill);
-        // 底边描边（未选中时更明显）
         if !*checked {
             ui.painter().rect_stroke(
                 rect,
@@ -375,7 +365,6 @@ fn switch(ui: &mut egui::Ui, p: &Palette, checked: &mut bool, label: &str) -> bo
                 egui::StrokeKind::Middle,
             );
         }
-        // 滑块
         let thumb = egui::Rect::from_min_size(
             egui::pos2(
                 rect.left() + 2.0 + 16.0 * if *checked { 1.0 } else { 0.0 },
@@ -397,9 +386,8 @@ fn text_input(
     label: &str,
     action: &mut SettingsAction,
 ) {
-    ui.add_space(8.0);
     ui.label(RichText::new(label).size(12.0).color(p.text2));
-    ui.add_space(7.0);
+    ui.add_space(8.0);
     egui::Frame::default()
         .fill(p.panel)
         .stroke(Stroke::new(1.0, p.border))
@@ -417,6 +405,7 @@ fn text_input(
                 *action = SettingsAction::Changed;
             }
         });
+    ui.add_space(12.0);
 }
 
 /// 关于区一行。
@@ -432,4 +421,21 @@ fn about_row(ui: &mut egui::Ui, p: &Palette, label: &str, value: &str) {
         ui.label(RichText::new(value).size(12.5).color(p.text));
     });
     ui.add_space(10.0);
+}
+
+/// 返回按钮：细边框圆角，箭头 + 文字。
+fn back_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> egui::Response {
+    let response = ui
+        .add(
+            egui::Button::new(RichText::new(format!("← {label}")).size(13.0).color(p.text))
+                .frame(true)
+                .min_size(egui::vec2(0.0, 30.0))
+                .corner_radius(6),
+        )
+        .on_hover_text("返回主界面");
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(response.rect.expand(2.0), 6.0, p.hover);
+    }
+    response
 }
