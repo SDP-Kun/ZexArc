@@ -28,11 +28,11 @@ use crate::ui::compress_dialog::{
 };
 use crate::ui::context_menu::show_context_menu;
 use crate::ui::dialogs::{
-    show_ask_prompt, show_delete_confirm, show_entry_password, show_open_executable,
-    show_open_password, show_password_prompt, show_rename_prompt, AskAction, AskChoice, AskPrompt,
-    DeleteAction, EntryPasswordAction, EntryPasswordPrompt, OpenExecutableAction,
-    OpenExecutablePrompt, OpenPasswordAction, OpenPasswordPrompt, PasswordAction, PasswordPrompt,
-    RenameAction, RenamePrompt,
+    show_ask_prompt, show_ask_startup, show_delete_confirm, show_entry_password,
+    show_open_executable, show_open_password, show_password_prompt, show_rename_prompt, AskAction,
+    AskChoice, AskPrompt, DeleteAction, EntryPasswordAction, EntryPasswordPrompt,
+    OpenExecutableAction, OpenExecutablePrompt, OpenPasswordAction, OpenPasswordPrompt,
+    PasswordAction, PasswordPrompt, RenameAction, RenamePrompt,
 };
 use crate::ui::file_table::{parent_dir, show_file_table, TableActivation};
 use crate::ui::format_bytes;
@@ -1445,7 +1445,12 @@ impl ZexApp {
                 choice: ask.choice,
                 remember: ask.remember,
             };
-            match show_ask_prompt(ctx, &mut prompt) {
+            let action = if self.startup_ask {
+                show_ask_startup(ctx, &mut prompt)
+            } else {
+                show_ask_prompt(ctx, &mut prompt)
+            };
+            match action {
                 AskAction::Confirm(confirmation) => {
                     self.reveal_main_window(ctx);
                     if prompt.remember {
@@ -1515,10 +1520,8 @@ impl ZexApp {
         }
         let p = palette(ui.ctx());
 
-        // 「先询问」启动时只显示询问框，不先画主界面；背景与对话框同色，
-        // 避免小窗周围出现一圈无意义的主界面灰色。
+        // 「先询问」启动时窗口本身就是询问面板，不画主界面背景。
         if self.startup_ask {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, p.panel);
             self.show_overlays(ui.ctx());
             return;
         }

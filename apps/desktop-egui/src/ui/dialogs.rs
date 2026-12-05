@@ -56,98 +56,128 @@ pub enum AskAction {
     Confirm(AskConfirmation),
 }
 
-/// 画出「先询问」窗口：先选处理方式，再显示所选解压方式的参数。
+fn show_ask_body(ui: &mut egui::Ui, prompt: &mut AskPrompt, action: &mut AskAction) {
+    ui.set_min_width(400.0);
+    ui.label(&prompt.archive);
+
+    if prompt.choice.is_none() {
+        ui.label("选择处理方式；取消会退出方寸，且不保存这次选择。");
+        ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
+        ui.add_space(8.0);
+        if ui
+            .add_sized([400.0, 30.0], egui::Button::new("打开列表"))
+            .clicked()
+        {
+            *action = AskAction::OpenList;
+        }
+        if ui
+            .add_sized([400.0, 30.0], egui::Button::new("解压到当前文件夹"))
+            .clicked()
+        {
+            prompt.choice = Some(AskChoice::ExtractHere);
+        }
+        if ui
+            .add_sized([400.0, 30.0], egui::Button::new("解压到独立文件夹"))
+            .clicked()
+        {
+            prompt.choice = Some(AskChoice::ExtractToFolder);
+        }
+        if ui
+            .add_sized([400.0, 30.0], egui::Button::new("取消"))
+            .clicked()
+        {
+            *action = AskAction::Cancel;
+        }
+        return;
+    }
+
+    let (title, dest) = match prompt.choice {
+        Some(AskChoice::ExtractHere) => ("解压到当前文件夹", &prompt.here_dest),
+        Some(AskChoice::ExtractToFolder) => ("解压到独立文件夹", &prompt.folder_dest),
+        None => unreachable!(),
+    };
+    ui.strong(title);
+    ui.label(format!("目标：{dest}"));
+
+    ui.label("冲突策略");
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut prompt.conflict, ConflictSetting::Overwrite, "覆盖");
+        ui.selectable_value(&mut prompt.conflict, ConflictSetting::Skip, "跳过");
+    });
+
+    ui.label("文件名编码");
+    ui.horizontal(|ui| {
+        for value in [
+            EncodingSetting::Auto,
+            EncodingSetting::Utf8,
+            EncodingSetting::Gbk,
+            EncodingSetting::Big5,
+            EncodingSetting::ShiftJis,
+            EncodingSetting::Cp437,
+        ] {
+            ui.selectable_value(&mut prompt.encoding, value, encoding_label(value));
+        }
+    });
+
+    ui.checkbox(&mut prompt.open_folder_after, "解压后打开文件夹");
+    ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
+
+    ui.horizontal(|ui| {
+        if ui.button("返回").clicked() {
+            prompt.choice = None;
+        }
+        if ui.button("取消").clicked() {
+            *action = AskAction::Cancel;
+        }
+        if ui.button("开始解压").clicked() {
+            *action = AskAction::Confirm(AskConfirmation {
+                choice: prompt.choice.unwrap(),
+                conflict: prompt.conflict,
+                encoding: prompt.encoding,
+                open_folder_after: prompt.open_folder_after,
+            });
+        }
+    });
+}
+
+/// 主界面里的浮层询问框。
 pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction {
     let mut action = AskAction::None;
-
     egui::Window::new("如何处理这个压缩包？")
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| show_ask_body(ui, prompt, &mut action));
+    action
+}
+
+/// 启动时直接显示询问框：窗口本身就是询问面板，不画主界面背景。
+pub fn show_ask_startup(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction {
+    let mut action = AskAction::None;
+    let mut content_height = 0.0;
+    let panel_fill = ctx.global_style().visuals.panel_fill;
+    egui::Area::new(egui::Id::unique("zx-ask-startup"))
+        .fixed_pos([0.0, 0.0])
         .show(ctx, |ui| {
-            ui.set_min_width(400.0);
-            ui.label(&prompt.archive);
-
-            if prompt.choice.is_none() {
-                ui.label("选择处理方式；取消会退出方寸，且不保存这次选择。");
-                ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
-                ui.add_space(8.0);
-                if ui
-                    .add_sized([400.0, 30.0], egui::Button::new("打开列表"))
-                    .clicked()
-                {
-                    action = AskAction::OpenList;
-                }
-                if ui
-                    .add_sized([400.0, 30.0], egui::Button::new("解压到当前文件夹"))
-                    .clicked()
-                {
-                    prompt.choice = Some(AskChoice::ExtractHere);
-                }
-                if ui
-                    .add_sized([400.0, 30.0], egui::Button::new("解压到独立文件夹"))
-                    .clicked()
-                {
-                    prompt.choice = Some(AskChoice::ExtractToFolder);
-                }
-                if ui
-                    .add_sized([400.0, 30.0], egui::Button::new("取消"))
-                    .clicked()
-                {
-                    action = AskAction::Cancel;
-                }
-                return;
-            }
-
-            let (title, dest) = match prompt.choice {
-                Some(AskChoice::ExtractHere) => ("解压到当前文件夹", &prompt.here_dest),
-                Some(AskChoice::ExtractToFolder) => ("解压到独立文件夹", &prompt.folder_dest),
-                None => unreachable!(),
-            };
-            ui.strong(title);
-            ui.label(format!("目标：{dest}"));
-
-            ui.label("冲突策略");
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut prompt.conflict, ConflictSetting::Overwrite, "覆盖");
-                ui.selectable_value(&mut prompt.conflict, ConflictSetting::Skip, "跳过");
-            });
-
-            ui.label("文件名编码");
-            ui.horizontal(|ui| {
-                for value in [
-                    EncodingSetting::Auto,
-                    EncodingSetting::Utf8,
-                    EncodingSetting::Gbk,
-                    EncodingSetting::Big5,
-                    EncodingSetting::ShiftJis,
-                    EncodingSetting::Cp437,
-                ] {
-                    ui.selectable_value(&mut prompt.encoding, value, encoding_label(value));
-                }
-            });
-
-            ui.checkbox(&mut prompt.open_folder_after, "解压后打开文件夹");
-            ui.checkbox(&mut prompt.remember, "记住我的选择（以后不再询问）");
-
-            ui.horizontal(|ui| {
-                if ui.button("返回").clicked() {
-                    prompt.choice = None;
-                }
-                if ui.button("取消").clicked() {
-                    action = AskAction::Cancel;
-                }
-                if ui.button("开始解压").clicked() {
-                    action = AskAction::Confirm(AskConfirmation {
-                        choice: prompt.choice.unwrap(),
-                        conflict: prompt.conflict,
-                        encoding: prompt.encoding,
-                        open_folder_after: prompt.open_folder_after,
-                    });
-                }
-            });
+            egui::Frame::default()
+                .fill(panel_fill)
+                .inner_margin(egui::Margin::same(18))
+                .show(ui, |ui| {
+                    ui.set_width(400.0);
+                    ui.heading("如何处理这个压缩包？");
+                    ui.add_space(6.0);
+                    show_ask_body(ui, prompt, &mut action);
+                    content_height = ui.min_rect().height();
+                });
         });
 
+    // 窗口高度跟随内容，避免询问框外多出一截空白背景。
+    let desired = (content_height + 36.0).max(200.0);
+    let current = ctx.viewport_rect().height();
+    if (desired - current).abs() > 2.0 {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(436.0, desired)));
+        ctx.request_repaint();
+    }
     action
 }
 
