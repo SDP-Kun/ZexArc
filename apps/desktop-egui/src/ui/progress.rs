@@ -8,6 +8,8 @@ use zex_core::extract::ExtractReport;
 
 use crate::i18n::{t, Key};
 
+use super::format_bytes;
+
 /// UI 侧的解压状态。
 #[derive(Debug, Default)]
 pub struct ExtractUiState {
@@ -174,6 +176,8 @@ pub fn show_create_progress(
     let mut action = CreateProgressAction::None;
     let title = if state.done {
         t(language, Key::CompressDone)
+    } else if state.error.is_some() {
+        t(language, Key::CompressFailed)
     } else {
         t(language, Key::CompressRunning)
     };
@@ -193,6 +197,13 @@ pub fn show_create_progress(
                 });
             }
             ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
+            if state.total > 0 {
+                ui.label(format!(
+                    "{} / {}",
+                    format_bytes(Some(state.processed)),
+                    format_bytes(Some(state.total))
+                ));
+            }
 
             if state.skipped > 0 {
                 ui.label(format!(

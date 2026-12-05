@@ -27,11 +27,7 @@ impl TarGzSink {
 }
 
 impl ArchiveWriter for TarGzSink {
-    fn add_dir(
-        &mut self,
-        path: &str,
-        mtime: Option<(i64, MtimeKind)>,
-    ) -> Result<(), ArchiveError> {
+    fn add_dir(&mut self, path: &str, mtime: Option<(i64, MtimeKind)>) -> Result<(), ArchiveError> {
         let mut header = Header::new_gnu();
         header.set_entry_type(EntryType::Directory);
         header.set_mode(0o755);
@@ -54,9 +50,20 @@ impl ArchiveWriter for TarGzSink {
         header.set_mode(0o644);
         header.set_size(size);
         header.set_mtime(mtime_seconds(mtime));
+
+        let mut limited = data.take(size);
         self.builder
-            .append_data(&mut header, path, data)
-            .map_err(io_error)
+            .append_data(&mut header, path, &mut limited)
+            .map_err(io_error)?;
+        if limited.limit() != 0 {
+            return Err(size_mismatch());
+        }
+        // 源文件在规划后变大时，多出的字节同样视为错误，避免静默截断。
+        let mut probe = [0u8; 1];
+        if limited.into_inner().read(&mut probe).map_err(io_error)? > 0 {
+            return Err(size_mismatch());
+        }
+        Ok(())
     }
 
     fn finish(self: Box<Self>) -> Result<(), ArchiveError> {
@@ -71,4 +78,11 @@ fn mtime_seconds(mtime: Option<(i64, MtimeKind)>) -> u64 {
 
 fn io_error(error: std::io::Error) -> ArchiveError {
     ArchiveError::new(ErrorKind::Io, error.to_string())
+}
+
+fn size_mismatch() -> ArchiveError {
+    ArchiveError::new(
+        ErrorKind::Io,
+        "source size changed while the archive was being written",
+    )
 }

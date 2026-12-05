@@ -87,6 +87,9 @@ impl CompressState {
         if self.output_auto {
             self.refresh_default_output();
         }
+        if self.append_to.is_none() {
+            self.overwrite_pending = false;
+        }
         self.error = None;
     }
 
@@ -96,6 +99,9 @@ impl CompressState {
         }
         if self.output_auto {
             self.refresh_default_output();
+        }
+        if self.append_to.is_none() {
+            self.overwrite_pending = false;
         }
     }
 
@@ -141,7 +147,22 @@ pub fn default_output_name(sources: &[PathBuf], format: OutputFormat) -> Option<
     } else {
         "archive".to_owned()
     };
-    Some(parent.join(format!("{stem}{extension}")))
+
+    let mut candidate = parent.join(format!("{stem}{extension}"));
+    let mut suffix = 1;
+    while sources.iter().any(|source| same_path(source, &candidate)) {
+        candidate = parent.join(format!("{stem} ({suffix}){extension}"));
+        suffix += 1;
+    }
+    Some(candidate)
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    } else {
+        left == right
+    }
 }
 
 pub fn format_extension(format: OutputFormat) -> &'static str {
@@ -182,6 +203,8 @@ pub fn error_text(language: LanguageSetting, error: &CreateError) -> String {
         CreateError::UnsupportedFormat(_) => t(language, Key::AppendUnsupported).to_owned(),
         CreateError::EncryptedAppend => t(language, Key::AppendEncrypted).to_owned(),
         CreateError::OutputExists => t(language, Key::CompressOutputExists).to_owned(),
+        CreateError::OutputIsSource => t(language, Key::CompressOutputIsSource).to_owned(),
+        CreateError::NoEntries => t(language, Key::CompressNoEntries).to_owned(),
         CreateError::LimitExceeded(detail) | CreateError::Io(detail) => {
             format!("{} {detail}", t(language, Key::CompressFailed))
         }
@@ -255,6 +278,11 @@ pub fn show_compress_dialog(ctx: &egui::Context, state: &mut CompressState) -> C
                         .size(11.5)
                         .color(p.text2),
                 );
+                ui.label(
+                    RichText::new(t(language, Key::AppendLimits))
+                        .size(11.5)
+                        .color(p.text2),
+                );
             } else {
                 ui.label(
                     RichText::new(t(language, Key::Output))
@@ -262,11 +290,18 @@ pub fn show_compress_dialog(ctx: &egui::Context, state: &mut CompressState) -> C
                         .color(p.text2),
                 );
                 ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.output)
-                            .desired_width(430.0)
-                            .font(egui::FontId::proportional(12.5)),
-                    );
+                    let edited = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut state.output)
+                                .desired_width(430.0)
+                                .font(egui::FontId::proportional(12.5)),
+                        )
+                        .changed();
+                    if edited {
+                        state.output_auto = false;
+                        state.overwrite_pending = false;
+                        state.error = None;
+                    }
                     if ui.button(t(language, Key::Browse)).clicked() {
                         outcome = CompressOutcome::PickOutput;
                     }
@@ -425,6 +460,16 @@ mod tests {
         std::fs::write(&b, b"b").unwrap();
         let out = default_output_name(&[a, b], OutputFormat::Zip).unwrap();
         assert_eq!(out.file_name().unwrap(), "archive.zip");
+    }
+
+    #[test]
+    fn default_output_name_avoids_the_source_archive() {
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("a.zip");
+        std::fs::write(&archive, b"zip").unwrap();
+        let out = default_output_name(std::slice::from_ref(&archive), OutputFormat::Zip).unwrap();
+        assert_ne!(out, archive);
+        assert_eq!(out.file_name().unwrap(), "a (1).zip");
     }
 
     #[test]

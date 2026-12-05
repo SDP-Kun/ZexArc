@@ -25,11 +25,7 @@ impl SevenZSink {
 }
 
 impl ZexArchiveWriter for SevenZSink {
-    fn add_dir(
-        &mut self,
-        path: &str,
-        mtime: Option<(i64, MtimeKind)>,
-    ) -> Result<(), ArchiveError> {
+    fn add_dir(&mut self, path: &str, mtime: Option<(i64, MtimeKind)>) -> Result<(), ArchiveError> {
         let entry = archive_entry(path, mtime, true);
         self.writer
             .push_archive_entry::<std::io::Empty>(entry, None)
@@ -60,11 +56,7 @@ impl ZexArchiveWriter for SevenZSink {
     }
 }
 
-fn archive_entry(
-    path: &str,
-    mtime: Option<(i64, MtimeKind)>,
-    is_dir: bool,
-) -> ArchiveEntry {
+fn archive_entry(path: &str, mtime: Option<(i64, MtimeKind)>, is_dir: bool) -> ArchiveEntry {
     let mut entry = if is_dir {
         ArchiveEntry::new_directory(path)
     } else {

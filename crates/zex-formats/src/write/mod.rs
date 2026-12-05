@@ -43,8 +43,7 @@ impl CompressionLevel {
 /// 一个正在写入的归档。
 pub trait ArchiveWriter {
     /// 写入目录条目；`path` 以 `/` 结尾。
-    fn add_dir(&mut self, path: &str, mtime: Option<(i64, MtimeKind)>)
-        -> Result<(), ArchiveError>;
+    fn add_dir(&mut self, path: &str, mtime: Option<(i64, MtimeKind)>) -> Result<(), ArchiveError>;
 
     /// 写入文件条目；`size` 是解压后的字节数，`data` 必须恰好提供这么多字节。
     fn add_file(

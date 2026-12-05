@@ -84,6 +84,8 @@ pub enum CreateError {
     UnsupportedFormat(String),
     EncryptedAppend,
     OutputExists,
+    OutputIsSource,
+    NoEntries,
     LimitExceeded(String),
     Io(String),
     Cancelled,
@@ -152,6 +154,8 @@ fn plan_root(
         *skipped += 1;
         return Ok(());
     }
+    // 即使不把根名写进归档（追加时的临时目录），也必须校验源路径可表示。
+    let _ = file_name(&root.path)?;
 
     let initial_rel = if metadata.is_dir() {
         if root.include_root {
@@ -242,7 +246,15 @@ fn archive_path(rel: &str, path: &Path, is_dir: bool) -> Result<String, CreateEr
 }
 
 fn is_excluded(path: &Path, exclude: &[PathBuf]) -> bool {
-    exclude.iter().any(|candidate| candidate == path)
+    exclude.iter().any(|candidate| same_path(candidate, path))
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    if cfg!(windows) {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    } else {
+        left == right
+    }
 }
 
 fn mtime(metadata: &fs::Metadata) -> Option<i64> {
@@ -271,6 +283,13 @@ pub fn run_create(
     if !is_append && !request.overwrite && target.exists() {
         return Err(CreateError::OutputExists);
     }
+    if request
+        .sources
+        .iter()
+        .any(|source| same_path(source, target))
+    {
+        return Err(CreateError::OutputIsSource);
+    }
 
     let temp = temp_path(target)?;
     let exclude = [target.to_path_buf(), temp.clone()];
@@ -282,6 +301,9 @@ pub fn run_create(
         (plans, skipped, None)
     };
 
+    if plans.is_empty() {
+        return Err(CreateError::NoEntries);
+    }
     let total = plans.iter().map(|plan| plan.size).sum::<u64>();
 
     let result = write_archive(
@@ -294,7 +316,13 @@ pub fn run_create(
         cancel,
     );
     let result = match result {
-        Ok(()) => atomic_replace(&temp, target),
+        Ok(()) => {
+            if !is_append && !request.overwrite && target.exists() {
+                Err(CreateError::OutputExists)
+            } else {
+                atomic_replace(&temp, target)
+            }
+        }
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -604,6 +632,29 @@ fn map_archive(error: ArchiveError, cancel: &CancelToken) -> CreateError {
     }
 }
 
+/// 删除超过 `max_age` 的创建临时目录。
+pub fn cleanup_create_cache(max_age: Duration) {
+    let root = std::env::temp_dir().join("ZexArch").join("create");
+    cleanup_create_cache_in(&root, max_age);
+}
+
+fn cleanup_create_cache_in(root: &Path, max_age: Duration) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let expired = entry
+            .metadata()
+            .ok()
+            .and_then(|metadata| metadata.modified().ok())
+            .and_then(|time| time.elapsed().ok())
+            .is_some_and(|age| age >= max_age);
+        if expired {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
 #[cfg(windows)]
 fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
     use std::os::windows::ffi::OsStrExt;
@@ -630,4 +681,20 @@ fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
 #[cfg(not(windows))]
 fn atomic_replace(temp: &Path, target: &Path) -> Result<(), CreateError> {
     fs::rename(temp, target).map_err(|error| CreateError::Io(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cleanup_removes_expired_create_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("old");
+        fs::create_dir(&child).unwrap();
+        fs::write(child.join("file"), b"x").unwrap();
+
+        cleanup_create_cache_in(root.path(), Duration::ZERO);
+        assert!(!child.exists());
+    }
 }

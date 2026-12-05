@@ -20,7 +20,9 @@ fn zip_roundtrip_preserves_names_and_bytes() {
 
     let mut reader = ZipReader::open(&out).unwrap();
     let entries = reader.entries().unwrap();
-    assert!(entries.iter().any(|e| e.path.as_str() == "folder/hello.txt"));
+    assert!(entries
+        .iter()
+        .any(|e| e.path.as_str() == "folder/hello.txt"));
     assert!(entries.iter().any(|e| e.path.as_str() == "中文.txt"));
 
     let mut buf = Vec::new();
@@ -44,12 +46,26 @@ fn tar_gz_roundtrip_preserves_names_and_bytes() {
 
     let mut reader = zex_formats::compressed_fmt::CompressedReader::open(&out).unwrap();
     let entries = reader.entries().unwrap();
-    assert!(entries.iter().any(|e| e.path.as_str() == "folder/hello.txt"));
+    assert!(entries
+        .iter()
+        .any(|e| e.path.as_str() == "folder/hello.txt"));
     let mut buf = Vec::new();
     reader
         .read_entry(&ArcPath::parse("folder/hello.txt").unwrap(), &mut buf)
         .unwrap();
     assert_eq!(buf, b"hello");
+}
+
+#[test]
+fn tar_gz_rejects_declared_size_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("sample.tar.gz");
+    let mut writer = create_writer(&out, OutputFormat::TarGz, CompressionLevel::Fast).unwrap();
+
+    let err = writer
+        .add_file("a.txt", None, 6, &mut &b"short"[..])
+        .unwrap_err();
+    assert_eq!(err.kind, zex_core::ErrorKind::Io);
 }
 
 #[test]
@@ -66,7 +82,9 @@ fn sevenz_roundtrip_preserves_names_and_bytes() {
 
     let mut reader = zex_formats::sevenz_fmt::SevenZReader::open(&out).unwrap();
     let entries = reader.entries().unwrap();
-    assert!(entries.iter().any(|e| e.path.as_str() == "folder/hello.txt"));
+    assert!(entries
+        .iter()
+        .any(|e| e.path.as_str() == "folder/hello.txt"));
     let mut buf = Vec::new();
     reader
         .read_entry(&ArcPath::parse("folder/hello.txt").unwrap(), &mut buf)

@@ -29,18 +29,16 @@ impl ZipSink {
         SimpleFileOptions::default()
             .compression_method(CompressionMethod::Deflated)
             .compression_level(Some(self.level))
+            .large_file(true)
     }
 }
 
 impl ArchiveWriter for ZipSink {
-    fn add_dir(
-        &mut self,
-        path: &str,
-        mtime: Option<(i64, MtimeKind)>,
-    ) -> Result<(), ArchiveError> {
-        let options = mtime
-            .and_then(zip_datetime)
-            .map_or_else(|| self.options(), |time| self.options().last_modified_time(time));
+    fn add_dir(&mut self, path: &str, mtime: Option<(i64, MtimeKind)>) -> Result<(), ArchiveError> {
+        let options = mtime.and_then(zip_datetime).map_or_else(
+            || self.options(),
+            |time| self.options().last_modified_time(time),
+        );
         self.writer
             .add_directory(path, options)
             .map(|_| ())
@@ -54,12 +52,11 @@ impl ArchiveWriter for ZipSink {
         _size: u64,
         data: &mut dyn Read,
     ) -> Result<(), ArchiveError> {
-        let options = mtime
-            .and_then(zip_datetime)
-            .map_or_else(|| self.options(), |time| self.options().last_modified_time(time));
-        self.writer
-            .start_file(path, options)
-            .map_err(zip_error)?;
+        let options = mtime.and_then(zip_datetime).map_or_else(
+            || self.options(),
+            |time| self.options().last_modified_time(time),
+        );
+        self.writer.start_file(path, options).map_err(zip_error)?;
         std::io::copy(data, &mut self.writer).map_err(io_error)?;
         Ok(())
     }

@@ -306,6 +306,10 @@ impl ZexApp {
 
     /// 按设置执行一次双击动作。
     fn handle_double_click_path(&mut self, path: String) {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return;
+        }
         let decision = resolve_double_click(&self.settings.double_click, Path::new(&path), None);
         match decision.action {
             DoubleClickAction::Open => {
@@ -344,6 +348,10 @@ impl ZexApp {
     }
 
     fn start_extract_dialog(&mut self, entries: Option<Vec<String>>) {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return;
+        }
         let Some(listing) = &self.listing else {
             return;
         };
@@ -377,6 +385,10 @@ impl ZexApp {
         encoding: EncodingSetting,
         open_folder_after: bool,
     ) {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return;
+        }
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
         self.extract = ExtractUiState {
@@ -499,7 +511,8 @@ impl ZexApp {
                     let request = OpenRequest {
                         path: output,
                         password: None,
-                        encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
+                        // 新建的归档统一写 UTF-8，避免沿用旧的默认编码。
+                        encoding: None,
                     };
                     self.open_request = Some(request.clone());
                     let _ = self.command_tx.send(Command::OpenPath(request));
@@ -702,7 +715,8 @@ impl ZexApp {
                 .collect()
         });
         if !dropped.is_empty() {
-            if dropped.len() == 1 && is_supported_archive(&dropped[0]) {
+            let contains_archive = dropped.iter().any(|path| is_supported_archive(path));
+            if self.listing.is_none() && dropped.len() == 1 && is_supported_archive(&dropped[0]) {
                 let request = OpenRequest {
                     path: dropped[0].clone(),
                     password: None,
@@ -710,7 +724,7 @@ impl ZexApp {
                 };
                 self.open_request = Some(request.clone());
                 let _ = self.command_tx.send(Command::OpenPath(request));
-            } else if self.listing.is_some() {
+            } else if self.listing.is_some() && !contains_archive {
                 self.open_append_dialog(dropped);
             } else {
                 self.open_new_dialog(dropped);
@@ -729,7 +743,7 @@ impl ZexApp {
             language: self.settings.language,
             archive_name: archive_name.as_deref(),
             can_open: true,
-            can_extract: self.listing.is_some(),
+            can_extract: self.listing.is_some() && self.cancel.is_none(),
             can_append,
         };
 

@@ -100,6 +100,27 @@ fn missing_source_after_planning_cleans_up() {
 }
 
 #[test]
+fn compressing_source_onto_itself_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    write_tree(&src);
+    let archive = dir.path().join("a.zip");
+    run_create(
+        &zip_request(src, archive.clone()),
+        &mut |_| {},
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let before = std::fs::read(&archive).unwrap();
+
+    let mut req = zip_request(archive.clone(), archive.clone());
+    req.overwrite = true;
+    let err = run_create(&req, &mut |_| {}, &CancelToken::new()).unwrap_err();
+    assert!(matches!(err, CreateError::OutputIsSource));
+    assert_eq!(std::fs::read(&archive).unwrap(), before);
+}
+
+#[test]
 fn existing_output_requires_confirmation() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src");

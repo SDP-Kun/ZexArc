@@ -6,8 +6,8 @@ use std::sync::mpsc::{Receiver, Sender};
 use zex_app::create_job::{run_create, CreateError, CreateProgress, CreateReport, CreateRequest};
 pub use zex_app::ExtractRequest;
 use zex_app::{
-    cleanup_open_cache, extract_entry_to, list_archive, run_extract, unique_open_dir,
-    ArchiveListing, ExtractProgress,
+    cleanup_create_cache, cleanup_open_cache, extract_entry_to, list_archive, run_extract,
+    unique_open_dir, ArchiveListing, ExtractProgress,
 };
 use zex_core::extract::{ConflictPolicy, ExtractReport};
 use zex_core::progress::CancelToken;
@@ -117,6 +117,7 @@ pub struct ExtractDoneEvent {
 pub fn spawn_worker(rx: Receiver<Command>, tx: Sender<Event>, ctx: egui::Context) {
     std::thread::spawn(move || {
         cleanup_open_cache(std::time::Duration::from_secs(7 * 24 * 60 * 60));
+        cleanup_create_cache(std::time::Duration::from_secs(7 * 24 * 60 * 60));
         while let Ok(command) = rx.recv() {
             match command {
                 Command::OpenDialog => {
