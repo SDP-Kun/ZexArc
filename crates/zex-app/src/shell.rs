@@ -357,11 +357,11 @@ fn register_context_menu_at(root: &str, paths: &ShellPaths) -> Result<(), String
 
 #[cfg(windows)]
 fn unregister_context_menu_at(root: &str) -> Result<(), String> {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::enums::{DELETE, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
 
     let classes = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(root, KEY_READ | KEY_WRITE)
+        .open_subkey_with_flags(root, KEY_READ | KEY_WRITE | DELETE)
         .map_err(|error| error.to_string())?;
     let _ = classes.delete_subkey_all(format!("CLSID\\{SHELL_CLSID}"));
     let _ = classes.delete_subkey_all(r"*\shell\ZexArch");
@@ -434,11 +434,11 @@ fn register_file_associations_at(root: &str, paths: &ShellPaths) -> Result<(), S
 
 #[cfg(windows)]
 fn unregister_file_associations_at(root: &str) -> Result<(), String> {
-    use winreg::enums::{HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+    use winreg::enums::{DELETE, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
 
     let classes = RegKey::predef(HKEY_CURRENT_USER)
-        .open_subkey_with_flags(root, KEY_READ | KEY_WRITE)
+        .open_subkey_with_flags(root, KEY_READ | KEY_WRITE | DELETE)
         .map_err(|error| error.to_string())?;
     for extension in ARCHIVE_EXTENSIONS {
         let progid = format!("ZexArch.{extension}");

@@ -184,7 +184,8 @@ pub fn load_settings(path: &Path) -> Settings {
     let Ok(text) = std::fs::read_to_string(path) else {
         return Settings::default();
     };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let text = text.trim_start_matches('\u{feff}');
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
         return Settings::default();
     };
     normalize(&value).unwrap_or_default()

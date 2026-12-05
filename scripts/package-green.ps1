@@ -9,6 +9,7 @@ if (Test-Path -LiteralPath $stage) {
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 
 Copy-Item -LiteralPath (Join-Path $release 'zex-arch-egui.exe') -Destination (Join-Path $stage 'ZexArch.exe')
+Copy-Item -LiteralPath (Join-Path $release 'zex_shell_win.dll') -Destination (Join-Path $stage 'zex-shell-win-0.1.0.dll')
 Copy-Item -LiteralPath (Join-Path $root 'scripts\README-portable.txt') -Destination (Join-Path $stage 'README.txt')
 foreach ($file in 'LICENSE-MIT', 'LICENSE-APACHE', 'THIRD-PARTY-NOTICES.md', 'THIRD-PARTY-LICENSES.txt') {
     Copy-Item -LiteralPath (Join-Path $root $file) -Destination $stage
