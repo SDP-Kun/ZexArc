@@ -26,6 +26,8 @@ pub struct AskPrompt {
     pub conflict: ConflictSetting,
     pub encoding: EncodingSetting,
     pub open_folder_after: bool,
+    /// `false` 时只问「进入列表还是解压」；点「解压…」后才显示解压参数。
+    pub show_options: bool,
 }
 
 /// 「先询问」确认后的参数。
@@ -43,12 +45,9 @@ pub enum AskAction {
     Confirm(AskConfirmation),
 }
 
-/// 画出「先询问」窗口，允许用户改冲突策略、编码与解压后打开文件夹。
-pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
+/// 画出「先询问」窗口：第一步只问进入列表还是解压，第二步才显示解压参数。
+pub fn show_ask_prompt(ctx: &egui::Context, prompt: &mut AskPrompt) -> AskAction {
     let mut action = AskAction::None;
-    let mut conflict = prompt.conflict;
-    let mut encoding = prompt.encoding;
-    let mut open_folder_after = prompt.open_folder_after;
 
     egui::Window::new("如何处理这个压缩包？")
         .collapsible(false)
@@ -57,12 +56,30 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
         .show(ctx, |ui| {
             ui.set_min_width(400.0);
             ui.label(&prompt.archive);
+
+            if !prompt.show_options {
+                ui.label("进入列表只浏览内容；解压会按下面的设置执行。");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("取消").clicked() {
+                        action = AskAction::Cancel;
+                    }
+                    if ui.button("进入列表").clicked() {
+                        action = AskAction::OpenList;
+                    }
+                    if ui.button("解压…").clicked() {
+                        prompt.show_options = true;
+                    }
+                });
+                return;
+            }
+
             ui.label(format!("目标：{}", prompt.dest));
 
             ui.label("冲突策略");
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut conflict, ConflictSetting::Overwrite, "覆盖");
-                ui.selectable_value(&mut conflict, ConflictSetting::Skip, "跳过");
+                ui.selectable_value(&mut prompt.conflict, ConflictSetting::Overwrite, "覆盖");
+                ui.selectable_value(&mut prompt.conflict, ConflictSetting::Skip, "跳过");
             });
 
             ui.label("文件名编码");
@@ -75,24 +92,24 @@ pub fn show_ask_prompt(ctx: &egui::Context, prompt: &AskPrompt) -> AskAction {
                     EncodingSetting::ShiftJis,
                     EncodingSetting::Cp437,
                 ] {
-                    ui.selectable_value(&mut encoding, value, encoding_label(value));
+                    ui.selectable_value(&mut prompt.encoding, value, encoding_label(value));
                 }
             });
 
-            ui.checkbox(&mut open_folder_after, "解压后打开文件夹");
+            ui.checkbox(&mut prompt.open_folder_after, "解压后打开文件夹");
 
             ui.horizontal(|ui| {
+                if ui.button("返回").clicked() {
+                    prompt.show_options = false;
+                }
                 if ui.button("取消").clicked() {
                     action = AskAction::Cancel;
                 }
-                if ui.button("进入列表").clicked() {
-                    action = AskAction::OpenList;
-                }
-                if ui.button("解压").clicked() {
+                if ui.button("开始解压").clicked() {
                     action = AskAction::Confirm(AskConfirmation {
-                        conflict,
-                        encoding,
-                        open_folder_after,
+                        conflict: prompt.conflict,
+                        encoding: prompt.encoding,
+                        open_folder_after: prompt.open_folder_after,
                     });
                 }
             });

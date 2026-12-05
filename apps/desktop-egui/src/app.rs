@@ -58,6 +58,7 @@ struct AskState {
     conflict: ConflictSetting,
     encoding: EncodingSetting,
     open_folder_after: bool,
+    show_options: bool,
 }
 
 /// 右键菜单状态：条目路径与屏幕坐标。
@@ -514,6 +515,7 @@ impl ZexApp {
                         conflict: decision.conflict,
                         encoding: decision.encoding,
                         open_folder_after: decision.open_folder_after,
+                        show_options: false,
                     });
                 }
             }
@@ -590,6 +592,14 @@ impl ZexApp {
         }
         self.shell_keep_open = false;
         self.shell_had_failure = false;
+        // 先把归档加载进主窗口，再开始解压；worker 按顺序处理这两条命令。
+        let open = OpenRequest {
+            path: archive.clone(),
+            password: None,
+            encoding: encoding_slug(encoding).map(str::to_owned),
+        };
+        self.open_request = Some(open.clone());
+        let _ = self.command_tx.send(Command::OpenPath(open));
         let request = zex_app::ExtractRequest {
             archive,
             dest,
@@ -1385,15 +1395,16 @@ impl ZexApp {
             }
         }
 
-        if let Some(ask) = self.ask.take() {
-            let prompt = AskPrompt {
+        if let Some(mut ask) = self.ask.take() {
+            let mut prompt = AskPrompt {
                 archive: ask.path.display().to_string(),
                 dest: ask.dest.display().to_string(),
                 conflict: ask.conflict,
                 encoding: ask.encoding,
                 open_folder_after: ask.open_folder_after,
+                show_options: ask.show_options,
             };
-            match show_ask_prompt(ctx, &prompt) {
+            match show_ask_prompt(ctx, &mut prompt) {
                 AskAction::Confirm(confirmation) => {
                     self.start_extract_with(
                         ask.path,
@@ -1414,6 +1425,10 @@ impl ZexApp {
                 }
                 AskAction::Cancel => {}
                 AskAction::None => {
+                    ask.conflict = prompt.conflict;
+                    ask.encoding = prompt.encoding;
+                    ask.open_folder_after = prompt.open_folder_after;
+                    ask.show_options = prompt.show_options;
                     self.ask = Some(ask);
                 }
             }
