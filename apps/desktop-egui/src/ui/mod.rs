@@ -1,4 +1,5 @@
 pub mod breadcrumbs;
+pub mod compress_dialog;
 pub mod context_menu;
 pub mod dialogs;
 pub mod file_table;

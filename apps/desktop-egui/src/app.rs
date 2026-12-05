@@ -13,12 +13,17 @@ use zex_core::extract::ConflictPolicy;
 use zex_core::progress::CancelToken;
 
 use crate::fonts::install_cjk_fonts;
+use crate::i18n::{t, Key};
 use crate::jobs::{
     first_archive_arg, is_password_error, spawn_worker, Command, EntryOpenMode, EntryOpenRequest,
     Event, OpenRequest,
 };
 use crate::theme::{apply_theme, palette};
 use crate::ui::breadcrumbs::show_breadcrumbs;
+use crate::ui::compress_dialog::{
+    error_text, format_extension, format_for_archive, show_compress_dialog, CompressOutcome,
+    CompressState,
+};
 use crate::ui::context_menu::show_context_menu;
 use crate::ui::dialogs::{
     show_ask_prompt, show_entry_password, show_open_executable, show_open_password,
@@ -28,7 +33,10 @@ use crate::ui::dialogs::{
 };
 use crate::ui::file_table::{parent_dir, show_file_table, TableActivation};
 use crate::ui::header::{show_header, HeaderAction, HeaderState};
-use crate::ui::progress::{show_progress, ExtractUiState, ProgressAction};
+use crate::ui::progress::{
+    show_create_progress, show_progress, CreateProgressAction, CreateUiState, ExtractUiState,
+    ProgressAction,
+};
 use crate::ui::settings::{show_settings, SettingsAction};
 use crate::ui::status_bar::show_status_bar;
 use crate::ui::tree::{build_tree, show_tree};
@@ -78,6 +86,8 @@ pub struct ZexApp {
     context_menu: Option<ContextMenuState>,
     extract_open_folder: bool,
     encoding_hint: Option<String>,
+    compress: Option<CompressState>,
+    create: CreateUiState,
     dark: bool,
 }
 
@@ -124,6 +134,8 @@ impl ZexApp {
             context_menu: None,
             extract_open_folder: false,
             encoding_hint: None,
+            compress: None,
+            create: CreateUiState::default(),
             dark,
         }
     }
@@ -244,6 +256,48 @@ impl ZexApp {
                     self.extract = ExtractUiState::default();
                     self.cancel = None;
                 }
+                Event::CreateProgress(progress) => {
+                    self.create.apply_progress(progress);
+                }
+                Event::CreateDone(report) => {
+                    let append = self.create.append;
+                    self.create.apply_done(&report);
+                    self.cancel = None;
+                    if append {
+                        if let Some(listing) = &self.listing {
+                            let path = listing.path.clone();
+                            let _ = self.command_tx.send(Command::Relist { path });
+                        }
+                    }
+                }
+                Event::CreateFailed(error) => {
+                    let message = error_text(self.settings.language, &error);
+                    self.create.apply_error(message);
+                    self.cancel = None;
+                }
+                Event::CreateCancelled => {
+                    self.create = CreateUiState::default();
+                    self.cancel = None;
+                }
+                Event::Refreshed(listing) => {
+                    let keep_dir = !self.current_dir.is_empty()
+                        && listing
+                            .entries
+                            .iter()
+                            .any(|entry| entry.is_dir && entry.path.as_str() == self.current_dir);
+                    self.listing = Some(listing);
+                    if !keep_dir {
+                        self.current_dir.clear();
+                    }
+                    self.selected = None;
+                    self.error = None;
+                }
+                Event::RelistFailed(detail) => {
+                    self.error = Some(format!(
+                        "{}{detail}",
+                        t(self.settings.language, Key::RefreshFailed)
+                    ));
+                }
             }
         }
     }
@@ -343,6 +397,35 @@ impl ZexApp {
         });
     }
 
+    fn open_new_dialog(&mut self, sources: Vec<PathBuf>) {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return;
+        }
+        self.compress = Some(CompressState::new(self.settings.language, sources));
+    }
+
+    fn open_append_dialog(&mut self, sources: Vec<PathBuf>) {
+        if self.cancel.is_some() {
+            self.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+            return;
+        }
+        let Some(listing) = &self.listing else {
+            return;
+        };
+        let Some(format) = format_for_archive(&listing.path) else {
+            self.error = Some(t(self.settings.language, Key::AppendUnsupported).to_owned());
+            return;
+        };
+        self.compress = Some(CompressState::append(
+            self.settings.language,
+            listing.path.clone(),
+            format,
+            self.encoding_hint.clone(),
+            sources,
+        ));
+    }
+
     fn entry_request(&self, path: String, mode: EntryOpenMode) -> Option<EntryOpenRequest> {
         let listing = self.listing.as_ref()?;
         Some(EntryOpenRequest {
@@ -392,6 +475,96 @@ impl ZexApp {
                 self.extract = ExtractUiState::default();
             }
             ProgressAction::None => {}
+        }
+
+        match show_create_progress(ctx, &self.create, self.settings.language) {
+            CreateProgressAction::Cancel => {
+                if let Some(cancel) = &self.cancel {
+                    cancel.cancel();
+                }
+            }
+            CreateProgressAction::OpenFolder => {
+                if let Some(output) = &self.create.output {
+                    let folder = output
+                        .parent()
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| output.clone());
+                    let _ = self.command_tx.send(Command::OpenShell(folder));
+                }
+            }
+            CreateProgressAction::OpenArchive => {
+                if let Some(output) = self.create.output.clone() {
+                    let request = OpenRequest {
+                        path: output,
+                        password: None,
+                        encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
+                    };
+                    self.open_request = Some(request.clone());
+                    let _ = self.command_tx.send(Command::OpenPath(request));
+                    self.create = CreateUiState::default();
+                }
+            }
+            CreateProgressAction::Dismiss => {
+                self.create = CreateUiState::default();
+            }
+            CreateProgressAction::None => {}
+        }
+
+        if let Some(mut state) = self.compress.take() {
+            match show_compress_dialog(ctx, &mut state) {
+                CompressOutcome::None => self.compress = Some(state),
+                CompressOutcome::Cancel => {}
+                CompressOutcome::PickFiles => {
+                    if let Some(files) = rfd::FileDialog::new().pick_files() {
+                        state.add_sources(files);
+                    }
+                    self.compress = Some(state);
+                }
+                CompressOutcome::PickFolder => {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        state.add_sources(vec![folder]);
+                    }
+                    self.compress = Some(state);
+                }
+                CompressOutcome::PickOutput => {
+                    let extension = format_extension(state.format);
+                    let filter = extension.trim_start_matches('.');
+                    let file_name = Path::new(&state.output)
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("archive.zip")
+                        .to_owned();
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter(filter.to_ascii_uppercase(), &[filter])
+                        .set_file_name(file_name)
+                        .save_file()
+                    {
+                        state.output = path.display().to_string();
+                        state.output_auto = false;
+                        state.overwrite_pending = false;
+                        state.error = None;
+                    }
+                    self.compress = Some(state);
+                }
+                CompressOutcome::Start(request) => {
+                    if self.cancel.is_some() {
+                        state.error = Some(t(self.settings.language, Key::CompressBusy).to_owned());
+                        self.compress = Some(state);
+                    } else {
+                        let cancel = CancelToken::new();
+                        self.cancel = Some(cancel.clone());
+                        self.create = CreateUiState {
+                            running: true,
+                            append: state.append_to.is_some(),
+                            ..CreateUiState::default()
+                        };
+                        let _ = self.command_tx.send(Command::Create {
+                            request: *request,
+                            cancel,
+                        });
+                    }
+                }
+            }
         }
 
         if let Some(mut prompt) = self.password.take() {
@@ -518,7 +691,6 @@ impl ZexApp {
             }
         }
 
-        // 拖入归档：只取第一个受支持的路径。
         let dropped: Vec<PathBuf> = ui.ctx().input(|input| {
             input
                 .raw
@@ -527,22 +699,36 @@ impl ZexApp {
                 .map(|file| file.path().to_path_buf())
                 .collect()
         });
-        if let Some(path) = dropped.into_iter().find(|path| is_supported_archive(path)) {
-            let _ = self.command_tx.send(Command::OpenPath(OpenRequest {
-                path,
-                password: None,
-                encoding: self.encoding_hint.clone(),
-            }));
+        if !dropped.is_empty() {
+            if dropped.len() == 1 && is_supported_archive(&dropped[0]) {
+                let request = OpenRequest {
+                    path: dropped[0].clone(),
+                    password: None,
+                    encoding: self.encoding_hint.clone(),
+                };
+                self.open_request = Some(request.clone());
+                let _ = self.command_tx.send(Command::OpenPath(request));
+            } else if self.listing.is_some() {
+                self.open_append_dialog(dropped);
+            } else {
+                self.open_new_dialog(dropped);
+            }
         }
 
         let brand = self.brand();
         let archive_name = self.archive_name();
+        let can_append = self.cancel.is_none()
+            && self
+                .listing
+                .as_ref()
+                .is_some_and(|listing| format_for_archive(&listing.path).is_some());
         let header_state = HeaderState {
             brand,
             language: self.settings.language,
             archive_name: archive_name.as_deref(),
             can_open: true,
             can_extract: self.listing.is_some(),
+            can_append,
         };
 
         egui::Panel::bottom("zx-status")
@@ -612,6 +798,8 @@ impl ZexApp {
                 let _ = self.command_tx.send(Command::OpenDialog);
             }
             HeaderAction::Extract => self.start_extract_dialog(None),
+            HeaderAction::Compress => self.open_new_dialog(Vec::new()),
+            HeaderAction::AddToArchive => self.open_append_dialog(Vec::new()),
             HeaderAction::Minimize => {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Minimized(true));

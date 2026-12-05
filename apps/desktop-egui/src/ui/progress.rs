@@ -1,7 +1,12 @@
 //! 解压进度状态与对话框。
 
-use zex_app::ExtractProgress;
+use std::path::PathBuf;
+
+use zex_app::create_job::{CreateProgress, CreateReport};
+use zex_app::{ExtractProgress, LanguageSetting};
 use zex_core::extract::ExtractReport;
+
+use crate::i18n::{t, Key};
 
 /// UI 侧的解压状态。
 #[derive(Debug, Default)]
@@ -91,6 +96,135 @@ pub fn show_progress(ctx: &egui::Context, state: &ExtractUiState) -> ProgressAct
             action = ProgressAction::Dismiss;
         }
     });
+
+    action
+}
+
+/// UI 侧的压缩状态。
+#[derive(Debug, Default)]
+pub struct CreateUiState {
+    pub running: bool,
+    pub done: bool,
+    pub append: bool,
+    pub output: Option<PathBuf>,
+    pub processed: u64,
+    pub total: u64,
+    pub current: String,
+    pub entries: usize,
+    pub skipped: usize,
+    pub error: Option<String>,
+}
+
+impl CreateUiState {
+    pub fn apply_progress(&mut self, progress: CreateProgress) {
+        self.processed = progress.processed;
+        self.total = progress.total;
+        self.current = progress.current;
+    }
+
+    pub fn apply_done(&mut self, report: &CreateReport) {
+        self.running = false;
+        self.done = true;
+        self.error = None;
+        self.output = Some(report.output.clone());
+        self.entries = report.entries;
+        self.skipped = report.skipped_symlinks;
+        self.processed = report.bytes;
+        self.total = report.bytes;
+        self.current.clear();
+    }
+
+    pub fn apply_error(&mut self, message: String) {
+        self.running = false;
+        self.error = Some(message);
+    }
+
+    pub fn fraction(&self) -> f32 {
+        if self.done {
+            return 1.0;
+        }
+        if self.total > 0 {
+            (self.processed as f32 / self.total as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// 压缩进度窗口的动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreateProgressAction {
+    None,
+    Cancel,
+    OpenFolder,
+    OpenArchive,
+    Dismiss,
+}
+
+/// 画出压缩进度/完成窗口。
+pub fn show_create_progress(
+    ctx: &egui::Context,
+    state: &CreateUiState,
+    language: LanguageSetting,
+) -> CreateProgressAction {
+    if !state.running && !state.done && state.error.is_none() {
+        return CreateProgressAction::None;
+    }
+
+    let mut action = CreateProgressAction::None;
+    let title = if state.done {
+        t(language, Key::CompressDone)
+    } else {
+        t(language, Key::CompressRunning)
+    };
+    egui::Window::new(title)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.set_min_width(380.0);
+            if state.done {
+                ui.label(format!("{}: {}", t(language, Key::Entries), state.entries));
+            } else {
+                ui.label(if state.current.is_empty() {
+                    t(language, Key::CompressPreparing)
+                } else {
+                    state.current.as_str()
+                });
+            }
+            ui.add(egui::ProgressBar::new(state.fraction()).show_percentage());
+
+            if state.skipped > 0 {
+                ui.label(format!(
+                    "{}{}",
+                    t(language, Key::SkippedSymlinks),
+                    state.skipped
+                ));
+            }
+            if let Some(error) = &state.error {
+                ui.colored_label(egui::Color32::from_rgb(200, 60, 60), error);
+            }
+
+            if state.running {
+                if ui.button(t(language, Key::Cancel)).clicked() {
+                    action = CreateProgressAction::Cancel;
+                }
+            } else if state.done {
+                ui.horizontal(|ui| {
+                    if !state.append && ui.button(t(language, Key::OpenArchiveTitle)).clicked() {
+                        action = CreateProgressAction::OpenArchive;
+                    }
+                    if ui.button(t(language, Key::OpenOutputFolder)).clicked() {
+                        action = CreateProgressAction::OpenFolder;
+                    }
+                    if ui.button(t(language, Key::Close)).clicked() {
+                        action = CreateProgressAction::Dismiss;
+                    }
+                });
+            } else if ui.button(t(language, Key::Close)).clicked() {
+                action = CreateProgressAction::Dismiss;
+            }
+        });
 
     action
 }

@@ -13,6 +13,8 @@ pub enum HeaderAction {
     None,
     Open,
     Extract,
+    Compress,
+    AddToArchive,
     Minimize,
     Maximize,
     Close,
@@ -25,6 +27,7 @@ pub struct HeaderState<'a> {
     pub archive_name: Option<&'a str>,
     pub can_open: bool,
     pub can_extract: bool,
+    pub can_append: bool,
 }
 
 /// 画出合并行并返回用户动作。
@@ -61,6 +64,15 @@ pub fn show_header(ui: &mut egui::Ui, state: &HeaderState<'_>) -> HeaderAction {
             .clicked()
             {
                 action = HeaderAction::Extract;
+            }
+            if zx_button(ui, &p, t(state.language, Key::Compress), false, true).clicked() {
+                action = HeaderAction::Compress;
+            }
+            let append = zx_button(ui, &p, t(state.language, Key::Add), false, state.can_append);
+            if append.clicked() {
+                action = HeaderAction::AddToArchive;
+            } else if !state.can_append {
+                append.on_hover_text(t(state.language, Key::AppendUnsupported));
             }
 
             if let Some(name) = state.archive_name {

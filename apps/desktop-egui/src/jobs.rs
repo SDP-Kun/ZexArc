@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender};
 
+use zex_app::create_job::{run_create, CreateError, CreateProgress, CreateReport, CreateRequest};
 pub use zex_app::ExtractRequest;
 use zex_app::{
     cleanup_open_cache, extract_entry_to, list_archive, run_extract, unique_open_dir,
@@ -67,6 +68,13 @@ pub enum Command {
         open_folder_after: bool,
         cancel: CancelToken,
     },
+    Create {
+        request: CreateRequest,
+        cancel: CancelToken,
+    },
+    Relist {
+        path: PathBuf,
+    },
 }
 
 /// 后台任务回传给 UI 的事件。
@@ -89,6 +97,12 @@ pub enum Event {
         request: ExtractRequest,
     },
     ExtractCancelled,
+    CreateProgress(CreateProgress),
+    CreateDone(CreateReport),
+    CreateFailed(CreateError),
+    CreateCancelled,
+    Refreshed(ArchiveListing),
+    RelistFailed(String),
 }
 
 /// 一次解压完成的事件；附带目标目录与「解压后打开文件夹」开关。
@@ -174,6 +188,17 @@ pub fn spawn_worker(rx: Receiver<Command>, tx: Sender<Event>, ctx: egui::Context
                     cancel,
                 } => {
                     run_extract_job(&tx, &ctx, request, open_folder_after, cancel);
+                }
+                Command::Create { request, cancel } => {
+                    run_create_job(&tx, &ctx, request, cancel);
+                }
+                Command::Relist { path } => {
+                    let event = match list_archive(&path, None, None) {
+                        Ok(listing) => Event::Refreshed(listing),
+                        Err(error) => Event::RelistFailed(error.detail),
+                    };
+                    let _ = tx.send(event);
+                    ctx.request_repaint();
                 }
             }
         }
@@ -335,6 +360,31 @@ fn spawn_new_window(path: &Path) -> Result<(), String> {
         .spawn()
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+fn run_create_job(
+    tx: &Sender<Event>,
+    ctx: &egui::Context,
+    request: CreateRequest,
+    cancel: CancelToken,
+) {
+    let progress_tx = tx.clone();
+    let result = run_create(
+        &request,
+        &mut |progress| {
+            let _ = progress_tx.send(Event::CreateProgress(progress));
+            ctx.request_repaint();
+        },
+        &cancel,
+    );
+
+    let event = match result {
+        Ok(report) => Event::CreateDone(report),
+        Err(CreateError::Cancelled) => Event::CreateCancelled,
+        Err(error) => Event::CreateFailed(error),
+    };
+    let _ = tx.send(event);
+    ctx.request_repaint();
 }
 
 fn run_extract_job(

@@ -12,6 +12,10 @@ pub mod settings;
 pub mod single_instance;
 
 pub use archive::{encoding_slug, list_archive, parse_encoding_slug, ArchiveListing};
+pub use create_job::{
+    run_create, CompressionLevel, CreateError, CreateProgress, CreateReport, CreateRequest,
+    EntryPlan, OutputFormat, SourceRoot,
+};
 pub use double_click::{
     archive_extension_key, expand_destination, is_executable_entry, is_supported_archive,
     resolve_double_click, DoubleClickDecision, ARCHIVE_EXTENSIONS,
