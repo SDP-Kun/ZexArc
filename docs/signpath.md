@@ -35,6 +35,7 @@ Variables：
 
 ```yaml
 - name: Upload unsigned artifacts
+  id: upload
   uses: actions/upload-artifact@v4
   with:
     name: zexarch-unsigned

@@ -1,25 +1,45 @@
 param(
-    [string]$CertificateThumbprint = ''
+    [string]$CertificateThumbprint = '',
+    [string]$Publisher = 'CN=ZexArch'
 )
 
 $ErrorActionPreference = 'Stop'
-$root = 'D:\workspace\zex-arc'
+$root = Split-Path -Parent $PSScriptRoot
 $stage = Join-Path $root 'target\msix\stage'
 $assets = Join-Path $root 'target\msix\assets'
+$tools = Join-Path $root 'target\tools'
 $output = Join-Path $root 'target\green\ZexArch.Shell.msix'
+New-Item -ItemType Directory -Force -Path (Join-Path $root 'target\green') | Out-Null
 
 function Find-SdkTool([string]$name) {
-    $kits = 'C:\Program Files (x86)\Windows Kits\10\bin'
-    if (-not (Test-Path $kits)) { return $null }
-    Get-ChildItem $kits -Recurse -Filter $name -ErrorAction SilentlyContinue |
-        Where-Object { $_.FullName -match '\\x64\\' } |
-        Sort-Object FullName -Descending |
-        Select-Object -First 1 -ExpandProperty FullName
+    $roots = @()
+    if ($env:WINDOWS_SDK_BIN) { $roots += $env:WINDOWS_SDK_BIN }
+    $roots += 'C:\Program Files (x86)\Windows Kits\10\bin'
+    $roots += (Join-Path $tools 'sdkbuildtools')
+    foreach ($rootPath in $roots) {
+        if (-not (Test-Path $rootPath)) { continue }
+        $found = Get-ChildItem $rootPath -Recurse -Filter $name -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+        if ($found) { return $found }
+    }
+    return $null
 }
 
+function Ensure-SdkTools {
+    if (Find-SdkTool 'makeappx.exe') { return }
+    New-Item -ItemType Directory -Force -Path $tools | Out-Null
+    $zip = Join-Path $tools 'sdkbuildtools.zip'
+    Write-Host 'Downloading Windows SDK BuildTools from NuGet...'
+    Invoke-WebRequest 'https://www.nuget.org/api/v2/package/Microsoft.Windows.SDK.BuildTools' -OutFile $zip
+    Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $tools 'sdkbuildtools') -Force
+}
+
+Ensure-SdkTools
 $makeappx = Find-SdkTool 'makeappx.exe'
 if (-not $makeappx) {
-    throw 'makeappx.exe not found. Install the Windows SDK or add its x64 bin folder to PATH.'
+    throw 'makeappx.exe not found. Install the Windows SDK or set WINDOWS_SDK_BIN.'
 }
 
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -32,9 +52,12 @@ Copy-Item (Join-Path $assets '48x48.png') (Join-Path $stage 'Assets\storelogo.pn
 Copy-Item (Join-Path $assets '128x128.png') (Join-Path $stage 'Assets\Square150x150Logo.png')
 Copy-Item (Join-Path $assets '48x48.png') (Join-Path $stage 'Assets\Square44x44Logo.png')
 
-Copy-Item (Join-Path $root 'packaging\msix\AppxManifest.xml') (Join-Path $stage 'AppxManifest.xml')
+$manifest = Get-Content (Join-Path $root 'packaging\msix\AppxManifest.xml') -Raw
+$manifest = $manifest.Replace('Publisher="CN=ZexArch"', "Publisher=`"$Publisher`"")
+Set-Content -Path (Join-Path $stage 'AppxManifest.xml') -Value $manifest -Encoding UTF8
 
-& $makeappx pack /d $stage /p $output /o
+# /nv: manifest-only sparse package; binaries live in ExternalLocation.
+& $makeappx pack /d $stage /p $output /o /nv
 if ($LASTEXITCODE -ne 0) { throw "makeappx failed with $LASTEXITCODE" }
 
 if ($CertificateThumbprint) {
@@ -45,4 +68,5 @@ if ($CertificateThumbprint) {
 }
 
 "MSIX=$output"
+"PUBLISHER=$Publisher"
 "UNSIGNED=$(-not $CertificateThumbprint)"

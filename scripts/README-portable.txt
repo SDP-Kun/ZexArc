@@ -14,12 +14,18 @@ ZexArch 0.1.0 绿色版（Windows x64）
 
 文件说明
 - ZexArch.exe                主程序
+- zex-shell-win-0.1.0.dll    资源管理器右键菜单 COM 组件
 - LICENSE-MIT / LICENSE-APACHE
 - THIRD-PARTY-NOTICES.md / THIRD-PARTY-LICENSES.txt
 - THIRD-PARTY-NOTICES\unrar-rs-LICENSE.txt
 
 注意
-- 绿色版不写注册表、不注册文件关联。要让双击压缩包直接打开，
-  请在“打开方式”里手动选择 ZexArch.exe。
+- 默认不写注册表。在设置 →「系统集成」里可开启资源管理器右键菜单和
+  文件关联；只写当前用户 HKCU，不需要管理员。关闭开关或运行
+  `ZexArch.exe --uninstall-shell` 可清理。
+- 文件关联只把方寸加入“打开方式”，不会强行改默认应用；设为默认请在
+  Windows 设置里确认。
+- Windows 11 顶层右键菜单需要可选的 MSIX sparse package；未安装时仍可在
+  “显示更多选项”里使用传统菜单。
 - 设置保存在当前用户的应用数据目录（%APPDATA%\com.sutonzex.zexarch），
   删除该目录可恢复默认设置。

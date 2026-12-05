@@ -6,7 +6,7 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::{implement, Interface, Ref, BOOL, GUID, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
@@ -23,7 +23,7 @@ use windows::Win32::UI::Shell::{
     IEnumExplorerCommand, IEnumExplorerCommand_Impl, IExplorerCommand, IExplorerCommand_Impl,
     IShellItemArray, ShellExecuteW, ECF_HASSUBCOMMANDS, ECS_ENABLED, ECS_HIDDEN, SIGDN_FILESYSPATH,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK, SW_SHOWNORMAL};
 use zex_app::is_supported_archive;
 use zex_app::shell::ShellMenuCommand;
 
@@ -91,10 +91,38 @@ fn visible(kind: ShellMenuCommand, paths: &[PathBuf]) -> bool {
     }
 }
 
-fn launch(kind: ShellMenuCommand, paths: &[PathBuf]) {
-    let Some(exe) = module_exe() else {
-        return;
-    };
+fn quote_arg(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('"');
+    let mut backslashes = 0usize;
+    for character in text.chars() {
+        match character {
+            '\\' => {
+                backslashes += 1;
+                quoted.push(character);
+            }
+            '"' => {
+                quoted.push_str(&"\\".repeat(backslashes * 2 + 1));
+                quoted.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                quoted.push(character);
+                backslashes = 0;
+            }
+        }
+    }
+    if backslashes > 0 {
+        quoted.push_str(&"\\".repeat(backslashes));
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn launch(kind: ShellMenuCommand, paths: &[PathBuf]) -> Result<(), String> {
+    let exe =
+        module_exe().ok_or_else(|| "ZexArch.exe was not found next to the shell DLL".to_owned())?;
     let flag = match kind {
         ShellMenuCommand::Open => "--shell-open",
         ShellMenuCommand::ExtractHere => "--shell-extract-here",
@@ -105,14 +133,15 @@ fn launch(kind: ShellMenuCommand, paths: &[PathBuf]) {
     let mut parameters = flag.to_owned();
     for path in paths {
         parameters.push(' ');
-        parameters.push('"');
-        parameters.push_str(&path.to_string_lossy());
-        parameters.push('"');
+        parameters.push_str(&quote_arg(path));
+    }
+    if parameters.len() > 30_000 {
+        return Err("Too many or too long paths for one command.".to_owned());
     }
     let operation = wide("open");
     let file = wide(&exe.to_string_lossy());
     let parameters = wide(&parameters);
-    unsafe {
+    let result = unsafe {
         ShellExecuteW(
             None,
             PCWSTR(operation.as_ptr()),
@@ -120,6 +149,24 @@ fn launch(kind: ShellMenuCommand, paths: &[PathBuf]) {
             PCWSTR(parameters.as_ptr()),
             PCWSTR::null(),
             SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize > 32 {
+        Ok(())
+    } else {
+        Err(format!("ShellExecuteW returned {}", result.0 as isize))
+    }
+}
+
+fn message_box(message: &str) {
+    let message = wide(message);
+    let title = wide("方寸");
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(message.as_ptr()),
+            PCWSTR(title.as_ptr()),
+            MB_OK | MB_ICONERROR,
         );
     }
 }
@@ -212,7 +259,7 @@ impl IExplorerCommand_Impl for SubCommand_Impl {
     }
 
     fn GetCanonicalName(&self) -> windows::core::Result<GUID> {
-        Ok(GUID::from_u128(CLSID_U128 + self.kind as u128))
+        Ok(GUID::from_u128(CLSID_U128 + 1 + self.kind as u128))
     }
 
     fn GetState(&self, items: Ref<IShellItemArray>, _slow: BOOL) -> windows::core::Result<u32> {
@@ -231,7 +278,9 @@ impl IExplorerCommand_Impl for SubCommand_Impl {
     ) -> windows::core::Result<()> {
         let paths = paths_from_array(items);
         if visible(self.kind, &paths) {
-            launch(self.kind, &paths);
+            if let Err(error) = launch(self.kind, &paths) {
+                message_box(&error);
+            }
         }
         Ok(())
     }

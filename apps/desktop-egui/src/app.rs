@@ -90,6 +90,9 @@ pub struct ZexApp {
     shell_queue: VecDeque<ShellCommand>,
     shell_auto_close: bool,
     pending_append: Option<Vec<PathBuf>>,
+    pending_shell_disable: bool,
+    shell_had_failure: bool,
+    shell_keep_open: bool,
     close_after_shell: bool,
     dark: bool,
 }
@@ -153,6 +156,9 @@ impl ZexApp {
             shell_queue,
             shell_auto_close,
             pending_append: None,
+            pending_shell_disable: false,
+            shell_had_failure: false,
+            shell_keep_open: false,
             close_after_shell: false,
             dark,
         }
@@ -193,6 +199,9 @@ impl ZexApp {
                     }
                 }
                 Event::OpenFailed { kind, request } => {
+                    if !is_password_error(&kind) {
+                        self.pending_append = None;
+                    }
                     if is_password_error(&kind) {
                         let message = if kind == "WrongPassword" {
                             "密码错误，请重试。"
@@ -258,7 +267,11 @@ impl ZexApp {
                     if event.open_folder_after {
                         let _ = self.command_tx.send(Command::OpenShell(event.dest));
                     }
-                    if self.shell_auto_close && self.shell_queue.is_empty() {
+                    if self.shell_auto_close
+                        && self.shell_queue.is_empty()
+                        && !self.shell_keep_open
+                        && !self.shell_had_failure
+                    {
                         self.close_after_shell = true;
                     } else {
                         self.start_next_shell();
@@ -266,10 +279,11 @@ impl ZexApp {
                 }
                 Event::ExtractFailed { kind, request } => {
                     let password_error = is_password_error(&kind);
+                    let archive = request.archive.clone();
                     self.extract.apply_error(kind.clone());
                     self.cancel = None;
-                    self.shell_queue.clear();
                     if password_error {
+                        self.shell_keep_open = true;
                         self.password = Some(PasswordPrompt {
                             request,
                             input: String::new(),
@@ -279,6 +293,14 @@ impl ZexApp {
                                 "该归档需要密码。".to_owned()
                             },
                         });
+                    } else {
+                        self.error = Some(format!(
+                            "{}: {}",
+                            t(self.settings.language, Key::CompressFailed),
+                            archive.display()
+                        ));
+                        self.shell_had_failure = true;
+                        self.start_next_shell();
                     }
                 }
                 Event::ExtractCancelled => {
@@ -452,6 +474,7 @@ impl ZexApp {
     }
 
     fn start_shell_extract(&mut self, paths: Vec<PathBuf>, to_folder: bool) {
+        let single = paths.len() == 1;
         let mut iter = paths.into_iter();
         let Some(first) = iter.next() else {
             return;
@@ -465,12 +488,7 @@ impl ZexApp {
         }
         let parent = first.parent().unwrap_or_else(|| Path::new("."));
         let dest = if to_folder {
-            parent.join(
-                first
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .unwrap_or("archive"),
-            )
+            parent.join(archive_stem(&first))
         } else {
             parent.to_path_buf()
         };
@@ -480,16 +498,13 @@ impl ZexApp {
             conflict: ConflictPolicy::Rename,
             entries: None,
             password: None,
-            encoding: self.encoding_hint.clone(),
+            encoding: encoding_slug(self.settings.default_encoding).map(str::to_owned),
         };
-        self.send_extract(request, false);
+        let open_after = single && self.settings.open_folder_after_extract;
+        self.send_extract(request, open_after);
     }
 
     fn open_append_shell(&mut self, paths: Vec<PathBuf>) {
-        if self.listing.is_some() {
-            self.open_append_dialog(paths);
-            return;
-        }
         let Some(target) = rfd::FileDialog::new()
             .add_filter(
                 "Archives",
@@ -521,6 +536,15 @@ impl ZexApp {
         let Some(command) = self.shell_queue.pop_front() else {
             return;
         };
+        if matches!(
+            &command,
+            ShellCommand::Activate(_)
+                | ShellCommand::Open(_)
+                | ShellCommand::ExtractHere(_)
+                | ShellCommand::ExtractTo(_)
+        ) {
+            self.view = View::Archive;
+        }
         match command {
             ShellCommand::Activate(path) => {
                 self.handle_double_click_path(path.display().to_string());
@@ -595,6 +619,16 @@ impl ZexApp {
             }
         }
         if self.settings.file_associations != before.file_associations {
+            if !self.settings.file_associations {
+                let is_default = zex_app::ARCHIVE_EXTENSIONS
+                    .iter()
+                    .any(|extension| zex_app::is_progid_default(extension));
+                if is_default {
+                    self.settings.file_associations = true;
+                    self.pending_shell_disable = true;
+                    return;
+                }
+            }
             let result = if self.settings.file_associations {
                 zex_app::register_file_associations(&paths)
             } else {
@@ -640,6 +674,21 @@ impl ZexApp {
         }
     }
 
+    fn disable_all_integration(&mut self) {
+        let _ = zex_app::unregister_context_menu();
+        let _ = zex_app::unregister_file_associations();
+        self.settings.shell_context_menu = false;
+        self.settings.file_associations = false;
+        let _ = save_settings(&settings_path(), &self.settings);
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-AppxPackage -Name ZexArch.Shell | Remove-AppxPackage",
+            ])
+            .status();
+    }
+
     fn entry_request(&self, path: String, mode: EntryOpenMode) -> Option<EntryOpenRequest> {
         let listing = self.listing.as_ref()?;
         Some(EntryOpenRequest {
@@ -679,6 +728,38 @@ impl ZexApp {
     }
 
     fn show_overlays(&mut self, ctx: &egui::Context) {
+        if self.pending_shell_disable {
+            let mut confirm = false;
+            let mut cancel = false;
+            egui::Window::new(t(self.settings.language, Key::ShellIntegration))
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.set_min_width(360.0);
+                    ui.label(t(self.settings.language, Key::ShellDefaultWarning));
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(t(self.settings.language, Key::StillDisable))
+                            .clicked()
+                        {
+                            confirm = true;
+                        }
+                        if ui.button(t(self.settings.language, Key::Cancel)).clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+            if confirm {
+                self.pending_shell_disable = false;
+                self.settings.file_associations = false;
+                let _ = zex_app::unregister_file_associations();
+                let _ = save_settings(&settings_path(), &self.settings);
+            } else if cancel {
+                self.pending_shell_disable = false;
+            }
+        }
+
         match show_progress(ctx, &self.extract) {
             ProgressAction::Cancel => {
                 if let Some(cancel) = &self.cancel {
@@ -799,7 +880,9 @@ impl ZexApp {
                         cancel,
                     });
                 }
-                PasswordAction::Cancel => {}
+                PasswordAction::Cancel => {
+                    self.shell_queue.clear();
+                }
                 PasswordAction::None => {
                     self.password = Some(prompt);
                 }
@@ -813,7 +896,9 @@ impl ZexApp {
                     self.open_request = Some(prompt.request.clone());
                     let _ = self.command_tx.send(Command::OpenPath(prompt.request));
                 }
-                OpenPasswordAction::Cancel => {}
+                OpenPasswordAction::Cancel => {
+                    self.pending_append = None;
+                }
                 OpenPasswordAction::None => {
                     self.open_password = Some(prompt);
                 }
@@ -902,6 +987,11 @@ impl ZexApp {
                 ui.ctx()
                     .send_viewport_cmd(egui::ViewportCommand::Visible(true));
             } else if let Some(command) = zex_app::decode_forward(&message) {
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Focus);
                 self.shell_queue.push_back(command);
             } else {
                 self.handle_double_click_path(message);
@@ -1085,6 +1175,9 @@ impl ZexApp {
                         SettingsAction::RepairShell => self.repair_shell(),
                         SettingsAction::OpenDefaultApps => {
                             let _ = zex_app::open_default_apps_settings();
+                        }
+                        SettingsAction::DisableAllIntegration => {
+                            self.disable_all_integration();
                         }
                         SettingsAction::None => {}
                     }
@@ -1320,6 +1413,22 @@ fn conflict_policy(conflict: ConflictSetting) -> ConflictPolicy {
         ConflictSetting::Overwrite => ConflictPolicy::Overwrite,
         ConflictSetting::Skip => ConflictPolicy::Skip,
     }
+}
+
+fn archive_stem(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("archive");
+    for suffix in [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"] {
+        if let Some(stem) = name.strip_suffix(suffix) {
+            return stem.to_owned();
+        }
+    }
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("archive")
+        .to_owned()
 }
 
 fn encoding_slug(encoding: EncodingSetting) -> Option<&'static str> {

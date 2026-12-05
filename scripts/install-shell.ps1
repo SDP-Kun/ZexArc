@@ -4,7 +4,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$root = 'D:\workspace\zex-arc'
+$root = Split-Path -Parent $PSScriptRoot
 if (-not $MsixPath) {
     $MsixPath = Join-Path $root 'target\green\ZexArch.Shell.msix'
 }
@@ -20,5 +20,8 @@ if (-not (Test-Path $ExternalLocation)) {
 
 Add-AppxPackage -Path $MsixPath -ExternalLocation $ExternalLocation
 & (Join-Path $ExternalLocation 'ZexArch.exe') --register-shell
+if ($LASTEXITCODE -ne 0) {
+    throw "ZexArch --register-shell failed with $LASTEXITCODE"
+}
 "Installed: $MsixPath"
 "External:  $ExternalLocation"

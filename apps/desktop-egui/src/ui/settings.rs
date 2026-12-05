@@ -28,6 +28,7 @@ pub enum SettingsAction {
     Changed,
     RepairShell,
     OpenDefaultApps,
+    DisableAllIntegration,
 }
 
 /// 画出设置页；任何字段变化都返回 SettingsAction::Changed。
@@ -313,6 +314,9 @@ fn shell_section(
             }
             if ui.button(t(language, Key::OpenDefaultApps)).clicked() {
                 *action = SettingsAction::OpenDefaultApps;
+            }
+            if ui.button(t(language, Key::DisableAllIntegration)).clicked() {
+                *action = SettingsAction::DisableAllIntegration;
             }
         });
     });

@@ -326,33 +326,39 @@ fn register_context_menu_at(root: &str, paths: &ShellPaths) -> Result<(), String
     use winreg::enums::HKEY_CURRENT_USER;
     use winreg::RegKey;
 
-    let classes = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(root)
-        .map_err(|error| error.to_string())?
-        .0;
+    let result = (|| -> Result<(), String> {
+        let classes = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(root)
+            .map_err(|error| error.to_string())?
+            .0;
 
-    let clsid_path = format!("CLSID\\{SHELL_CLSID}\\InprocServer32");
-    let (clsid, _) = classes
-        .create_subkey(&clsid_path)
-        .map_err(|error| error.to_string())?;
-    clsid
-        .set_value("", &paths.dll.to_string_lossy().to_string())
-        .map_err(|error| error.to_string())?;
-    clsid
-        .set_value("ThreadingModel", &"Apartment")
-        .map_err(|error| error.to_string())?;
+        let clsid_path = format!("CLSID\\{SHELL_CLSID}\\InprocServer32");
+        let (clsid, _) = classes
+            .create_subkey(&clsid_path)
+            .map_err(|error| error.to_string())?;
+        clsid
+            .set_value("", &paths.dll.to_string_lossy().to_string())
+            .map_err(|error| error.to_string())?;
+        clsid
+            .set_value("ThreadingModel", &"Apartment")
+            .map_err(|error| error.to_string())?;
 
-    for verb in [r"*\shell\ZexArch", r"Directory\shell\ZexArch"] {
-        write_verb(&classes, verb, paths)?;
+        for verb in [r"*\shell\ZexArch", r"Directory\shell\ZexArch"] {
+            write_verb(&classes, verb, paths)?;
+        }
+        for extension in ARCHIVE_EXTENSIONS {
+            write_verb(
+                &classes,
+                &format!(r"SystemFileAssociations\.{extension}\shell\ZexArch"),
+                paths,
+            )?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unregister_context_menu_at(root);
     }
-    for extension in ARCHIVE_EXTENSIONS {
-        write_verb(
-            &classes,
-            &format!(r"SystemFileAssociations\.{extension}\shell\ZexArch"),
-            paths,
-        )?;
-    }
-    Ok(())
+    result
 }
 
 #[cfg(windows)]
@@ -360,18 +366,45 @@ fn unregister_context_menu_at(root: &str) -> Result<(), String> {
     use winreg::enums::{DELETE, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
 
-    let classes = RegKey::predef(HKEY_CURRENT_USER)
+    let classes = match RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(root, KEY_READ | KEY_WRITE | DELETE)
-        .map_err(|error| error.to_string())?;
-    let _ = classes.delete_subkey_all(format!("CLSID\\{SHELL_CLSID}"));
-    let _ = classes.delete_subkey_all(r"*\shell\ZexArch");
-    let _ = classes.delete_subkey_all(r"Directory\shell\ZexArch");
-    for extension in ARCHIVE_EXTENSIONS {
-        let _ = classes.delete_subkey_all(format!(
-            r"SystemFileAssociations\.{extension}\shell\ZexArch"
-        ));
+    {
+        Ok(classes) => classes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut errors = Vec::new();
+    for path in [
+        format!("CLSID\\{SHELL_CLSID}"),
+        r"*\shell\ZexArch".to_owned(),
+        r"Directory\shell\ZexArch".to_owned(),
+    ] {
+        if let Err(error) = delete_tree(&classes, &path) {
+            errors.push(error);
+        }
     }
-    Ok(())
+    for extension in ARCHIVE_EXTENSIONS {
+        if let Err(error) = delete_tree(
+            &classes,
+            &format!(r"SystemFileAssociations\.{extension}\shell\ZexArch"),
+        ) {
+            errors.push(error);
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+#[cfg(windows)]
+fn delete_tree(classes: &winreg::RegKey, path: &str) -> Result<(), String> {
+    match classes.delete_subkey_all(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{path}: {error}")),
+    }
 }
 
 #[cfg(windows)]
@@ -392,44 +425,51 @@ fn register_file_associations_at(root: &str, paths: &ShellPaths) -> Result<(), S
     use winreg::enums::{HKEY_CURRENT_USER, REG_NONE};
     use winreg::{RegKey, RegValue};
 
-    let classes = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(root)
-        .map_err(|error| error.to_string())?
-        .0;
-    let exe = paths.exe.to_string_lossy();
+    let result = (|| -> Result<(), String> {
+        let classes = RegKey::predef(HKEY_CURRENT_USER)
+            .create_subkey(root)
+            .map_err(|error| error.to_string())?
+            .0;
+        let exe = paths.exe.to_string_lossy();
 
-    for extension in ARCHIVE_EXTENSIONS {
-        let progid = format!("ZexArch.{extension}");
-        let (open_with, _) = classes
-            .create_subkey(format!(r".{extension}\OpenWithProgids"))
-            .map_err(|error| format!("OpenWithProgids .{extension}: {error}"))?;
-        open_with
-            .set_raw_value(
-                &progid,
-                &RegValue {
-                    bytes: Vec::new().into(),
-                    vtype: REG_NONE,
-                },
-            )
-            .map_err(|error| format!("OpenWithProgids value {progid}: {error}"))?;
+        for extension in ARCHIVE_EXTENSIONS {
+            let progid = format!("ZexArch.{extension}");
+            // 先创建 ProgID，再挂 OpenWith；失败时回滚，避免留下指向不存在 ProgID 的值。
+            let (progid_key, _) = classes
+                .create_subkey(&progid)
+                .map_err(|error| format!("ProgID {progid}: {error}"))?;
+            progid_key
+                .set_value("", &format!("ZexArch {extension} archive"))
+                .map_err(|error| format!("ProgID default {progid}: {error}"))?;
+            progid_key
+                .set_value("DefaultIcon", &format!("{exe},0"))
+                .map_err(|error| format!("ProgID icon {progid}: {error}"))?;
+            let (command, _) = progid_key
+                .create_subkey(r"shell\open\command")
+                .map_err(|error| format!("ProgID command {progid}: {error}"))?;
+            command
+                .set_value("", &format!("\"{exe}\" \"%1\""))
+                .map_err(|error| format!("ProgID command value {progid}: {error}"))?;
 
-        let (progid_key, _) = classes
-            .create_subkey(&progid)
-            .map_err(|error| format!("ProgID {progid}: {error}"))?;
-        progid_key
-            .set_value("", &format!("ZexArch {extension} archive"))
-            .map_err(|error| format!("ProgID default {progid}: {error}"))?;
-        progid_key
-            .set_value("DefaultIcon", &format!("{exe},0"))
-            .map_err(|error| format!("ProgID icon {progid}: {error}"))?;
-        let (command, _) = progid_key
-            .create_subkey(r"shell\open\command")
-            .map_err(|error| format!("ProgID command {progid}: {error}"))?;
-        command
-            .set_value("", &format!("\"{exe}\" \"%1\""))
-            .map_err(|error| format!("ProgID command value {progid}: {error}"))?;
+            let (open_with, _) = classes
+                .create_subkey(format!(r".{extension}\OpenWithProgids"))
+                .map_err(|error| format!("OpenWithProgids .{extension}: {error}"))?;
+            open_with
+                .set_raw_value(
+                    &progid,
+                    &RegValue {
+                        bytes: Vec::new().into(),
+                        vtype: REG_NONE,
+                    },
+                )
+                .map_err(|error| format!("OpenWithProgids value {progid}: {error}"))?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = unregister_file_associations_at(root);
     }
-    Ok(())
+    result
 }
 
 #[cfg(windows)]
@@ -437,20 +477,39 @@ fn unregister_file_associations_at(root: &str) -> Result<(), String> {
     use winreg::enums::{DELETE, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
     use winreg::RegKey;
 
-    let classes = RegKey::predef(HKEY_CURRENT_USER)
+    let classes = match RegKey::predef(HKEY_CURRENT_USER)
         .open_subkey_with_flags(root, KEY_READ | KEY_WRITE | DELETE)
-        .map_err(|error| error.to_string())?;
+    {
+        Ok(classes) => classes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut errors = Vec::new();
     for extension in ARCHIVE_EXTENSIONS {
         let progid = format!("ZexArch.{extension}");
-        let _ = classes.delete_subkey_all(&progid);
-        if let Ok(open_with) = classes.open_subkey_with_flags(
+        if let Err(error) = delete_tree(&classes, &progid) {
+            errors.push(error);
+        }
+        match classes.open_subkey_with_flags(
             format!(r".{extension}\OpenWithProgids"),
             KEY_READ | KEY_WRITE,
         ) {
-            let _ = open_with.delete_value(&progid);
+            Ok(open_with) => {
+                if let Err(error) = open_with.delete_value(&progid) {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        errors.push(format!(r".{extension}\OpenWithProgids\{progid}: {error}"));
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => errors.push(format!(r".{extension}\OpenWithProgids: {error}")),
         }
     }
-    Ok(())
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("; "))
+    }
 }
 
 #[cfg(windows)]
@@ -470,11 +529,43 @@ fn associations_registered_at(root: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn test_root(name: &str) -> String {
-        let root = format!("Software\\ZexArchTest\\{}-{name}", std::process::id());
-        unregister_context_menu_at(&root).ok();
-        unregister_file_associations_at(&root).ok();
-        root
+    struct TestRoot(String);
+
+    impl TestRoot {
+        fn new(name: &str) -> Self {
+            let root = format!("Software\\ZexArchTest\\{}-{name}", std::process::id());
+            unregister_context_menu_at(&root).ok();
+            unregister_file_associations_at(&root).ok();
+            Self(root)
+        }
+
+        fn as_str(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl std::ops::Deref for TestRoot {
+        type Target = str;
+
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+
+    impl Drop for TestRoot {
+        fn drop(&mut self) {
+            use winreg::enums::{DELETE, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE};
+            use winreg::RegKey;
+
+            let Some((parent, child)) = self.0.rsplit_once('\\') else {
+                return;
+            };
+            if let Ok(key) = RegKey::predef(HKEY_CURRENT_USER)
+                .open_subkey_with_flags(parent, KEY_READ | KEY_WRITE | DELETE)
+            {
+                let _ = key.delete_subkey_all(child);
+            }
+        }
     }
 
     fn paths() -> ShellPaths {
@@ -489,12 +580,12 @@ mod tests {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
 
-        let root = test_root("context-menu");
+        let root = TestRoot::new("context-menu");
         register_context_menu_at(&root, &paths()).unwrap();
         register_context_menu_at(&root, &paths()).unwrap();
 
         let classes = RegKey::predef(HKEY_CURRENT_USER)
-            .open_subkey(&root)
+            .open_subkey(root.as_str())
             .unwrap();
         let clsid = classes
             .open_subkey(format!("CLSID\\{SHELL_CLSID}\\InprocServer32"))
@@ -520,9 +611,9 @@ mod tests {
         use winreg::enums::HKEY_CURRENT_USER;
         use winreg::RegKey;
 
-        let root = test_root("associations");
+        let root = TestRoot::new("associations");
         let classes = RegKey::predef(HKEY_CURRENT_USER)
-            .create_subkey(&root)
+            .create_subkey(root.as_str())
             .unwrap()
             .0;
         let (zip, _) = classes.create_subkey(".zip").unwrap();
@@ -554,7 +645,7 @@ mod tests {
 
     #[test]
     fn associations_registered_detects_partial_registration() {
-        let root = test_root("registered");
+        let root = TestRoot::new("registered");
         assert!(!associations_registered_at(&root));
         register_file_associations_at(&root, &paths()).unwrap();
         assert!(associations_registered_at(&root));

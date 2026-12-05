@@ -18,19 +18,48 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
 
     if args.iter().any(|arg| arg == "--uninstall-shell") {
-        let _ = zex_app::unregister_context_menu();
-        let _ = zex_app::unregister_file_associations();
-        return Ok(());
+        let mut errors = Vec::new();
+        if let Err(error) = zex_app::unregister_context_menu() {
+            errors.push(error);
+        }
+        if let Err(error) = zex_app::unregister_file_associations() {
+            errors.push(error);
+        }
+        let mut settings = zex_app::load_settings(&zex_app::settings_path());
+        settings.shell_context_menu = false;
+        settings.file_associations = false;
+        let _ = zex_app::save_settings(&zex_app::settings_path(), &settings);
+        let _ = std::process::Command::new("powershell")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Get-AppxPackage -Name ZexArch.Shell | Remove-AppxPackage",
+            ])
+            .status();
+        if errors.is_empty() {
+            return Ok(());
+        }
+        for error in errors {
+            eprintln!("zex-arch: uninstall shell failed: {error}");
+        }
+        std::process::exit(1);
     }
     if args.iter().any(|arg| arg == "--register-shell") {
         return register_shell();
     }
 
     let new_window = args.iter().any(|arg| arg == "--new-window");
+    let parsed = match zex_app::parse_shell_args(&args) {
+        Ok(command) => command,
+        Err(error) => {
+            eprintln!("zex-arch: {error}");
+            std::process::exit(2);
+        }
+    };
     let initial = if new_window {
         zex_app::archive_from_args(args.iter().cloned())
             .map(|path| ShellCommand::Open(PathBuf::from(path)))
-    } else if let Some(command) = zex_app::parse_shell_args(&args).unwrap_or(None) {
+    } else if let Some(command) = parsed {
         Some(command)
     } else {
         zex_app::archive_from_args(args.iter().cloned())
@@ -84,12 +113,27 @@ fn register_shell() -> eframe::Result {
         return Ok(());
     };
     let dll = exe.with_file_name(format!("zex-shell-win-{}.dll", env!("CARGO_PKG_VERSION")));
+    if !dll.exists() {
+        eprintln!("zex-arch: shell DLL not found: {}", dll.display());
+        std::process::exit(1);
+    }
     let paths = zex_app::ShellPaths { exe, dll };
+    let mut errors = Vec::new();
     if let Err(error) = zex_app::register_context_menu(&paths) {
-        eprintln!("zex-arch: register context menu failed: {error}");
+        errors.push(format!("context menu: {error}"));
     }
     if let Err(error) = zex_app::register_file_associations(&paths) {
-        eprintln!("zex-arch: register file associations failed: {error}");
+        errors.push(format!("file associations: {error}"));
     }
-    Ok(())
+    if errors.is_empty() {
+        let mut settings = zex_app::load_settings(&zex_app::settings_path());
+        settings.shell_context_menu = true;
+        settings.file_associations = true;
+        let _ = zex_app::save_settings(&zex_app::settings_path(), &settings);
+        return Ok(());
+    }
+    for error in errors {
+        eprintln!("zex-arch: register shell failed: {error}");
+    }
+    std::process::exit(1);
 }
